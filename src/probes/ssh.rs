@@ -1,0 +1,293 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::net::TcpStream;
+use tokio::process::Command;
+
+use crate::probes::ProbeOutcome;
+use crate::sanitization::{sanitize_evidence_json, sanitize_probe_text};
+
+pub const MAX_COLLECTOR_OUTPUT_BYTES: usize = 256 * 1024;
+const ALLOWED_COLLECTOR_COMMAND: &str = "/usr/local/sbin/sentinel-collector snapshot";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectorSnapshot {
+    pub schema_version: String,
+    pub hostname: String,
+    pub uptime_seconds: u64,
+    pub memory: MemorySnapshot,
+    pub load_avg: LoadAvgSnapshot,
+    #[serde(default)]
+    pub disks: Vec<DiskSnapshot>,
+    #[serde(default)]
+    pub services: Vec<ServiceSnapshot>,
+    #[serde(default)]
+    pub failed_units: Vec<String>,
+    #[serde(default)]
+    pub oom_events_recent: u32,
+    pub fail2ban: Option<Fail2banSnapshot>,
+    pub ssh_auth_summary: Option<SshAuthSnapshot>,
+    #[serde(default)]
+    pub listeners: Vec<ListenerSnapshot>,
+    pub firewall: Option<FirewallSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySnapshot {
+    pub total_mb: u64,
+    pub available_mb: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadAvgSnapshot {
+    pub one: f64,
+    pub five: f64,
+    pub fifteen: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskSnapshot {
+    pub mount: String,
+    pub usage_percent: f64,
+    pub inode_percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceSnapshot {
+    pub name: String,
+    pub active: bool,
+    pub sub_state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fail2banSnapshot {
+    pub active: bool,
+    pub sshd_jail_active: bool,
+    pub currently_banned: u32,
+    pub total_banned_since_start: u64,
+    #[serde(default)]
+    pub banned_ips: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshAttackerIp {
+    pub ip: String,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshAuthSnapshot {
+    pub failed_recent: u32,
+    #[serde(default)]
+    pub failed_sources: Vec<SshAttackerIp>,
+    #[serde(default)]
+    pub accepted_sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListenerSnapshot {
+    pub proto: String,
+    pub bind_address: String,
+    pub port: u16,
+    pub process: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirewallSnapshot {
+    pub active: bool,
+    pub default_incoming: String,
+    #[serde(default)]
+    pub exposed_db_ports: Vec<u16>,
+}
+
+pub fn resolve_secret_key_path(secret_reference: Option<&str>) -> Result<String, ProbeOutcome> {
+    let Some(reference) = secret_reference.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(collector_failure(
+            "collector_error",
+            "SECRET_REFERENCE_MISSING",
+            0,
+            "No secret_reference configured for SSH collector",
+        ));
+    };
+
+    let Some(path) = reference.strip_prefix("file://") else {
+        return Err(collector_failure(
+            "collector_error",
+            "SECRET_REFERENCE_INVALID",
+            0,
+            "secret_reference must use file:// scheme",
+        ));
+    };
+
+    if !Path::new(path).exists() {
+        return Err(collector_failure(
+            "collector_error",
+            "SECRET_FILE_MISSING",
+            0,
+            "Referenced SSH key file does not exist on worker",
+        ));
+    }
+
+    Ok(path.to_owned())
+}
+
+pub fn parse_collector_output(raw_stdout: &str, duration_ms: i32) -> ProbeOutcome {
+    if raw_stdout.len() > MAX_COLLECTOR_OUTPUT_BYTES {
+        return collector_failure(
+            "collector_error",
+            "COLLECTOR_OUTPUT_OVERSIZED",
+            duration_ms,
+            "Collector output exceeded maximum allowed byte limit",
+        );
+    }
+
+    let snapshot: CollectorSnapshot = match serde_json::from_str(raw_stdout) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return collector_failure(
+                "collector_error",
+                "COLLECTOR_MALFORMED_OUTPUT",
+                duration_ms,
+                &format!("Invalid collector JSON: {err}"),
+            );
+        }
+    };
+
+    let metrics = serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}));
+
+    ProbeOutcome {
+        status: "success".to_owned(),
+        reason_code: None,
+        duration_ms,
+        metrics,
+        evidence: sanitize_evidence_json(json!({
+            "schema_version": snapshot.schema_version,
+            "hostname": snapshot.hostname,
+            "uptime_seconds": snapshot.uptime_seconds,
+            "oom_events_recent": snapshot.oom_events_recent,
+            "failed_units_count": snapshot.failed_units.len(),
+        })),
+    }
+}
+
+pub fn classify_ssh_failure(stderr: &str, exit_code: Option<i32>, duration_ms: i32) -> ProbeOutcome {
+    let lower = stderr.to_lowercase();
+
+    if lower.contains("remote host identification has changed") || lower.contains("host key verification failed") {
+        return collector_failure(
+            "critical",
+            "HOST_KEY_CHANGED",
+            duration_ms,
+            "SSH host key verification failed or changed",
+        );
+    }
+
+    if lower.contains("permission denied") || lower.contains("authentication failed") {
+        return collector_failure(
+            "auth_failed",
+            "AUTH_FAILED",
+            duration_ms,
+            "SSH key authentication rejected by target",
+        );
+    }
+
+    if lower.contains("timed out") || lower.contains("connection refused") {
+        return collector_failure(
+            "unreachable",
+            "UNREACHABLE_NETWORK",
+            duration_ms,
+            "SSH target unreachable",
+        );
+    }
+
+    collector_failure(
+        "collector_error",
+        "COLLECTOR_ERROR",
+        duration_ms,
+        &format!(
+            "SSH collector exited with code {:?}: {}",
+            exit_code,
+            sanitize_probe_text(stderr, 512, 10)
+        ),
+    )
+}
+
+pub async fn run(
+    host: &str,
+    port: u16,
+    username: &str,
+    secret_reference: Option<&str>,
+    timeout_seconds: u64,
+) -> ProbeOutcome {
+    let started = Instant::now();
+    let key_path = match resolve_secret_key_path(secret_reference) {
+        Ok(path) => path,
+        Err(outcome) => return outcome,
+    };
+
+    let timeout = Duration::from_secs(timeout_seconds.max(1));
+    let addr = format!("{host}:{port}");
+    match tokio::time::timeout(timeout, TcpStream::connect(&addr)).await {
+        Ok(Ok(_stream)) => {}
+        Ok(Err(_)) | Err(_) => {
+            let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            return collector_failure(
+                "unreachable",
+                "UNREACHABLE_NETWORK",
+                duration_ms,
+                "TCP port unreachable before SSH handshake",
+            );
+        }
+    }
+
+    let mut cmd = Command::new("ssh");
+    cmd.arg("-o")
+        .arg("BatchMode=yes")
+        .arg("-o")
+        .arg("StrictHostKeyChecking=yes")
+        .arg("-o")
+        .arg(format!("ConnectTimeout={}", timeout_seconds.max(1)))
+        .arg("-p")
+        .arg(port.to_string())
+        .arg("-i")
+        .arg(&key_path)
+        .arg(format!("{username}@{host}"))
+        .arg(ALLOWED_COLLECTOR_COMMAND)
+        .kill_on_drop(true);
+
+    let output = match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(err)) => {
+            let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            return collector_failure("collector_error", "SSH_SPAWN_ERROR", duration_ms, &err.to_string());
+        }
+        Err(_) => {
+            let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            return collector_failure("unreachable", "SSH_TIMEOUT", duration_ms, "SSH collector timed out");
+        }
+    };
+
+    let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return classify_ssh_failure(&stderr, output.status.code(), duration_ms);
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_collector_output(&stdout, duration_ms)
+}
+
+fn collector_failure(status: &str, reason_code: &str, duration_ms: i32, message: &str) -> ProbeOutcome {
+    ProbeOutcome {
+        status: status.to_owned(),
+        reason_code: Some(reason_code.to_owned()),
+        duration_ms,
+        metrics: json!({}),
+        evidence: sanitize_evidence_json(json!({
+            "reason": reason_code,
+            "message": message,
+        })),
+    }
+}

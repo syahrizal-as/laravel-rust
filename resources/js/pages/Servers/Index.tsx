@@ -1,0 +1,259 @@
+import { Link, router, useForm } from '@inertiajs/react';
+import { type FormEvent, useState } from 'react';
+import AppLayout from '../../layouts/AppLayout';
+import type { ServerItem } from '../../types';
+
+interface ServersIndexProps {
+    servers: ServerItem[];
+    filters: {
+        lifecycle?: string | null;
+        q?: string | null;
+    };
+    canManage: boolean;
+}
+
+const LIFECYCLE_STYLES: Record<string, string> = {
+    active: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    maintenance: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    retired: 'bg-slate-700/40 text-slate-500 dark:text-slate-400 border-slate-600/40',
+    unknown: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+};
+
+export default function ServersIndex({ servers, filters, canManage }: ServersIndexProps) {
+    const [showCreate, setShowCreate] = useState(false);
+    const [search, setSearch] = useState(filters.q ?? '');
+    const [lifecycle, setLifecycle] = useState(filters.lifecycle ?? '');
+
+    const { data, setData, post, processing, errors, reset } = useForm({
+        label: '',
+        hostname: '',
+        provider: 'sumopod',
+        environment: 'production',
+        lifecycle_status: 'active',
+        timezone: 'Asia/Jakarta',
+        owner_team: '',
+        collector_type: 'ssh',
+        secret_reference: '',
+        public_domains: [] as string[],
+        tags: ['pilot'],
+    });
+
+    const applyFilter = (e: FormEvent) => {
+        e.preventDefault();
+        router.get('/servers', { q: search || undefined, lifecycle: lifecycle || undefined }, { preserveState: true });
+    };
+
+    const submitCreate = (e: FormEvent) => {
+        e.preventDefault();
+        post('/servers', {
+            onSuccess: () => {
+                reset();
+                setShowCreate(false);
+            },
+        });
+    };
+
+    return (
+        <AppLayout title="Server Inventory">
+            <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                    <form onSubmit={applyFilter} className="flex flex-wrap items-center gap-3">
+                        <input
+                            type="text"
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            placeholder="Search label or host..."
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                        />
+                        <select
+                            value={lifecycle}
+                            onChange={(e) => setLifecycle(e.target.value)}
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                        >
+                            <option value="">All lifecycles</option>
+                            <option value="active">Active</option>
+                            <option value="maintenance">Maintenance</option>
+                            <option value="retired">Retired</option>
+                            <option value="unknown">Unknown</option>
+                        </select>
+                        <button
+                            type="submit"
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                        >
+                            Filter
+                        </button>
+                    </form>
+
+                    {canManage && (
+                        <button
+                            type="button"
+                            onClick={() => setShowCreate((prev) => !prev)}
+                            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-500"
+                        >
+                            {showCreate ? 'Cancel' : '+ Register Server'}
+                        </button>
+                    )}
+                </div>
+
+                {showCreate && canManage && (
+                    <form
+                        onSubmit={submitCreate}
+                        className="grid gap-4 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none p-6 md:grid-cols-3"
+                    >
+                        <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Label (unique)
+                            </label>
+                            <input
+                                type="text"
+                                required
+                                value={data.label}
+                                onChange={(e) => setData('label', e.target.value)}
+                                placeholder="Sumopod Syahrizaldev"
+                                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                            />
+                            {errors.label && <p className="mt-1 text-xs text-rose-400">{errors.label}</p>}
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Hostname / IP
+                            </label>
+                            <input
+                                type="text"
+                                required
+                                value={data.hostname}
+                                onChange={(e) => setData('hostname', e.target.value)}
+                                placeholder="103.x.x.x"
+                                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                            />
+                            {errors.hostname && <p className="mt-1 text-xs text-rose-400">{errors.hostname}</p>}
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Provider
+                            </label>
+                            <input
+                                type="text"
+                                required
+                                value={data.provider}
+                                onChange={(e) => setData('provider', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                            />
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Environment
+                            </label>
+                            <select
+                                value={data.environment}
+                                onChange={(e) => setData('environment', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                            >
+                                <option value="production">production</option>
+                                <option value="staging">staging</option>
+                                <option value="development">development</option>
+                            </select>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Collector Method
+                            </label>
+                            <select
+                                value={data.collector_type}
+                                onChange={(e) => setData('collector_type', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                            >
+                                <option value="ssh">ssh (read-only allowlist)</option>
+                                <option value="http_only">http_only</option>
+                            </select>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Secret Reference
+                            </label>
+                            <input
+                                type="text"
+                                value={data.secret_reference}
+                                onChange={(e) => setData('secret_reference', e.target.value)}
+                                placeholder="file:///run/secrets/sentinel-key"
+                                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                            />
+                            {errors.secret_reference && (
+                                <p className="mt-1 text-xs text-rose-400">{errors.secret_reference}</p>
+                            )}
+                        </div>
+
+                        <div className="md:col-span-3 flex justify-end">
+                            <button
+                                type="submit"
+                                disabled={processing}
+                                className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                            >
+                                {processing ? 'Saving...' : 'Save Server'}
+                            </button>
+                        </div>
+                    </form>
+                )}
+
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                    <table className="w-full text-left text-sm">
+                        <thead>
+                            <tr className="border-b border-slate-800 text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                <th className="px-5 py-3">Label</th>
+                                <th className="px-5 py-3">Host</th>
+                                <th className="px-5 py-3">Provider / Env</th>
+                                <th className="px-5 py-3">Collector</th>
+                                <th className="px-5 py-3">Lifecycle</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                            {servers.length === 0 ? (
+                                <tr>
+                                    <td
+                                        colSpan={5}
+                                        className="px-5 py-10 text-center text-sm text-slate-500 dark:text-slate-400"
+                                    >
+                                        No servers registered yet.
+                                    </td>
+                                </tr>
+                            ) : (
+                                servers.map((srv) => (
+                                    <tr key={srv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                        <td className="px-5 py-3.5 font-medium text-slate-900 dark:text-white">
+                                            <Link href={`/servers/${srv.id}`} className="hover:text-emerald-300">
+                                                {srv.label}
+                                            </Link>
+                                        </td>
+                                        <td className="px-5 py-3.5 font-mono text-xs text-slate-600 dark:text-slate-300">
+                                            {srv.hostname}
+                                        </td>
+                                        <td className="px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                                            {srv.provider} · {srv.environment}
+                                        </td>
+                                        <td className="px-5 py-3.5 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                            {srv.collector_type}
+                                        </td>
+                                        <td className="px-5 py-3.5">
+                                            <span
+                                                className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium uppercase ${
+                                                    LIFECYCLE_STYLES[srv.lifecycle_status] ?? LIFECYCLE_STYLES.unknown
+                                                }`}
+                                            >
+                                                {srv.lifecycle_status}
+                                            </span>
+                                        </td>
+                                    </tr>
+                                ))
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </AppLayout>
+    );
+}

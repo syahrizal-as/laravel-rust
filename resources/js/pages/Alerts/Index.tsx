@@ -1,0 +1,150 @@
+import { Link, router } from '@inertiajs/react';
+import { type FormEvent, useState } from 'react';
+import AppLayout from '../../layouts/AppLayout';
+import type { AlertItem, ServerItem } from '../../types';
+
+interface AlertsIndexProps {
+    alerts: AlertItem[];
+    servers: ServerItem[];
+    filters: {
+        state?: string | null;
+        severity?: string | null;
+        server_id?: number | null;
+        rule_code?: string | null;
+    };
+}
+
+export default function AlertsIndex({ alerts, servers, filters }: AlertsIndexProps) {
+    const [state, setState] = useState(filters.state ?? '');
+    const [severity, setSeverity] = useState(filters.severity ?? '');
+    const [serverId, setServerId] = useState(filters.server_id ? String(filters.server_id) : '');
+
+    const applyFilter = (e: FormEvent) => {
+        e.preventDefault();
+        router.get(
+            '/alerts',
+            {
+                state: state || undefined,
+                severity: severity || undefined,
+                server_id: serverId || undefined,
+            },
+            { preserveState: true },
+        );
+    };
+
+    const serverMap = new Map(servers.map((s) => [s.id, s.label]));
+
+    return (
+        <AppLayout title="Alert Center">
+            <div className="space-y-6">
+                <form onSubmit={applyFilter} className="flex flex-wrap items-center gap-3">
+                    <select
+                        value={state}
+                        onChange={(e) => setState(e.target.value)}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    >
+                        <option value="">All states</option>
+                        <option value="open">Open</option>
+                        <option value="acknowledged">Acknowledged</option>
+                        <option value="suppressed">Suppressed</option>
+                        <option value="resolved">Resolved</option>
+                    </select>
+
+                    <select
+                        value={severity}
+                        onChange={(e) => setSeverity(e.target.value)}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    >
+                        <option value="">All severities</option>
+                        <option value="critical">Critical</option>
+                        <option value="warning">Warning</option>
+                    </select>
+
+                    <select
+                        value={serverId}
+                        onChange={(e) => setServerId(e.target.value)}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    >
+                        <option value="">All servers</option>
+                        {servers.map((s) => (
+                            <option key={s.id} value={s.id}>
+                                {s.label}
+                            </option>
+                        ))}
+                    </select>
+
+                    <button
+                        type="submit"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                    >
+                        Filter
+                    </button>
+                </form>
+
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                    <table className="w-full text-left text-sm">
+                        <thead>
+                            <tr className="border-b border-slate-800 text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                <th className="px-5 py-3">Severity</th>
+                                <th className="px-5 py-3">Alert / Rule</th>
+                                <th className="px-5 py-3">Server</th>
+                                <th className="px-5 py-3">State</th>
+                                <th className="px-5 py-3">Occurrences</th>
+                                <th className="px-5 py-3">Last Seen</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                            {alerts.length === 0 ? (
+                                <tr>
+                                    <td
+                                        colSpan={6}
+                                        className="px-5 py-10 text-center text-sm text-slate-500 dark:text-slate-400"
+                                    >
+                                        No incidents matching your filters.
+                                    </td>
+                                </tr>
+                            ) : (
+                                alerts.map((alert) => (
+                                    <tr key={alert.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                        <td className="px-5 py-3 font-mono text-xs uppercase">
+                                            <span
+                                                className={
+                                                    alert.severity === 'critical' ? 'text-rose-400' : 'text-amber-300'
+                                                }
+                                            >
+                                                {alert.severity}
+                                            </span>
+                                        </td>
+                                        <td className="px-5 py-3">
+                                            <Link
+                                                href={`/alerts/${alert.id}`}
+                                                className="font-medium text-slate-900 dark:text-white hover:text-emerald-300"
+                                            >
+                                                {alert.title}
+                                            </Link>
+                                            <div className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                                                {alert.rule_code} · {alert.reason_code}
+                                            </div>
+                                        </td>
+                                        <td className="px-5 py-3 text-xs text-slate-600 dark:text-slate-300">
+                                            {serverMap.get(alert.server_id) ?? `#${alert.server_id}`}
+                                        </td>
+                                        <td className="px-5 py-3 font-mono text-xs uppercase text-slate-700 dark:text-slate-200">
+                                            {alert.state}
+                                        </td>
+                                        <td className="px-5 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
+                                            {alert.occurrence_count}
+                                        </td>
+                                        <td className="px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                            {alert.last_seen_at}
+                                        </td>
+                                    </tr>
+                                ))
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </AppLayout>
+    );
+}

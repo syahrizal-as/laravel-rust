@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# Read-only allowlist collector for Hermes Sentinel.
+# Ownership: root:root, mode 755 (never writable by sentinel_ro).
+# Allowed sudoers commands only:
+#   /usr/sbin/ufw status
+#   /usr/sbin/ufw status numbered
+#   /usr/bin/fail2ban-client status sshd
+#   /usr/local/sbin/sentinel-journal-ssh *
+
+set -euo pipefail
+
+cmd="${SSH_ORIGINAL_COMMAND:-${1:-snapshot}}"
+if [[ "$cmd" != "/usr/local/sbin/sentinel-collector snapshot" && "$cmd" != "/usr/local/sbin/sentinel-collector" && "$cmd" != "snapshot" ]]; then
+  echo '{"error":"forbidden_command"}' >&2
+  exit 126
+fi
+
+python3 - <<'PY'
+import json
+import re
+import shutil
+import subprocess
+
+
+def run(cmd):
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        return res.returncode, res.stdout, res.stderr
+    except Exception:
+        return 1, "", ""
+
+
+def get_hostname():
+    rc, out, _ = run(["hostname", "-f"])
+    if rc == 0 and out.strip():
+        return out.strip()
+    _, out, _ = run(["hostname"])
+    return out.strip() or "unknown"
+
+
+def get_uptime():
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            return int(float(f.read().split()[0]))
+    except Exception:
+        return 0
+
+
+def get_memory():
+    total_kb = 0
+    avail_kb = 0
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    total_kb = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    avail_kb = int(line.split()[1])
+    except Exception:
+        pass
+    return {"total_mb": total_kb // 1024, "available_mb": avail_kb // 1024}
+
+
+def get_load_avg():
+    try:
+        with open("/proc/loadavg", "r", encoding="utf-8") as f:
+            parts = f.read().split()
+            return {"one": float(parts[0]), "five": float(parts[1]), "fifteen": float(parts[2])}
+    except Exception:
+        return {"one": 0.0, "five": 0.0, "fifteen": 0.0}
+
+
+def get_disks():
+    usage_by_mount = {}
+    rc, out, _ = run(["df", "-P"])
+    if rc == 0:
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 6 and parts[0].startswith("/"):
+                mount = parts[5]
+                pct = float(parts[4].rstrip("%") or 0)
+                usage_by_mount[mount] = pct
+
+    inode_by_mount = {}
+    rc, out, _ = run(["df", "-P", "-i"])
+    if rc == 0:
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 6 and parts[0].startswith("/"):
+                mount = parts[5]
+                pct_str = parts[4].rstrip("%")
+                if pct_str.isdigit():
+                    inode_by_mount[mount] = float(pct_str)
+
+    disks = []
+    for mount, usage_pct in usage_by_mount.items():
+        disks.append({
+            "mount": mount,
+            "usage_percent": usage_pct,
+            "inode_percent": inode_by_mount.get(mount, 0.0),
+        })
+    return disks
+
+
+def get_services_and_failed():
+    failed_units = []
+    rc, out, _ = run(["systemctl", "list-units", "--type=service", "--state=failed", "--no-legend", "--plain"])
+    if rc == 0:
+        for line in out.splitlines():
+            parts = line.split()
+            if parts:
+                failed_units.append(parts[0])
+
+    candidates = [
+        "nginx", "caddy", "postgresql", "mysql", "mariadb",
+        "redis-server", "php8.3-fpm", "php8.2-fpm", "fail2ban", "ssh",
+    ]
+    services = []
+    for svc in candidates:
+        rc_load, out_load, _ = run(["systemctl", "show", svc, "--property=LoadState,ActiveState,SubState", "--value"])
+        if rc_load == 0:
+            vals = out_load.splitlines()
+            if len(vals) >= 3 and vals[0] == "loaded":
+                services.append({
+                    "name": svc,
+                    "active": vals[1] == "active",
+                    "sub_state": vals[2],
+                })
+    return services, failed_units
+
+
+def get_fail2ban():
+    rc_act, out_act, _ = run(["systemctl", "is-active", "fail2ban"])
+    svc_active = rc_act == 0 and out_act.strip() == "active"
+
+    rc, out, _ = run(["sudo", "-n", "/usr/bin/fail2ban-client", "status", "sshd"])
+    if rc != 0:
+        return None if not svc_active else {
+            "active": True,
+            "sshd_jail_active": False,
+            "currently_banned": 0,
+            "total_banned_since_start": 0,
+            "banned_ips": [],
+        }
+
+    curr_match = re.search(r"Currently banned:\s+(\d+)", out)
+    total_match = re.search(r"Total banned:\s+(\d+)", out)
+    banned_match = re.search(r"Banned IP list:\s*(.*)", out)
+    banned_ips = banned_match.group(1).split() if banned_match else []
+    return {
+        "active": svc_active,
+        "sshd_jail_active": True,
+        "currently_banned": int(curr_match.group(1)) if curr_match else 0,
+        "total_banned_since_start": int(total_match.group(1)) if total_match else 0,
+        "banned_ips": banned_ips,
+    }
+
+
+def get_ssh_auth_summary():
+    if not shutil.which("sudo"):
+        return None
+    rc, out, _ = run(["sudo", "-n", "/usr/local/sbin/sentinel-journal-ssh", "200"])
+    if rc != 0:
+        return None
+
+    failed_recent = 0
+    failed_sources = {}
+    accepted_sources = set()
+    for line in out.splitlines():
+        if "Failed password" in line or "Invalid user" in line or "authentication failure" in line:
+            failed_recent += 1
+            m = re.search(r"from\s+([0-9a-fA-F.:]+)\s+port", line) or re.search(r"rhost=([0-9a-fA-F.:]+)", line)
+            if m:
+                ip = m.group(1)
+                failed_sources[ip] = failed_sources.get(ip, 0) + 1
+        elif "Accepted publickey" in line or "Accepted password" in line:
+            m = re.search(r"from\s+([0-9a-fA-F.:]+)\s+port", line)
+            if m:
+                accepted_sources.add(m.group(1))
+
+    top_failed = [
+        {"ip": ip, "attempts": count}
+        for ip, count in sorted(failed_sources.items(), key=lambda item: (-item[1], item[0]))[:20]
+    ]
+
+    return {
+        "failed_recent": failed_recent,
+        "failed_sources": top_failed,
+        "accepted_sources": sorted(accepted_sources),
+    }
+
+
+def get_listeners():
+    listeners = []
+    rc, out, _ = run(["ss", "-tulnH"])
+    if rc != 0:
+        return listeners
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        proto = parts[0]
+        local = parts[4]
+        if ":" not in local:
+            continue
+        bind_addr, port_str = local.rsplit(":", 1)
+        bind_addr = bind_addr.strip("[]")
+        if port_str.isdigit():
+            listeners.append({
+                "proto": proto,
+                "bind_address": bind_addr,
+                "port": int(port_str),
+                "process": None,
+            })
+    return listeners
+
+
+def get_firewall():
+    rc, out, _ = run(["sudo", "-n", "/usr/sbin/ufw", "status"])
+    if rc != 0:
+        return None
+    active = "Status: active" in out
+    db_ports = {3306, 5432, 6379, 27017}
+    exposed = set()
+    for line in out.splitlines():
+        if "ALLOW" in line and "Anywhere" in line:
+            for port in db_ports:
+                if re.search(rf"\b{port}(?:/tcp|/udp)?\b", line):
+                    exposed.add(port)
+    return {
+        "active": active,
+        "default_incoming": "deny" if active else "unknown",
+        "exposed_db_ports": sorted(exposed),
+    }
+
+
+services, failed_units = get_services_and_failed()
+
+snapshot = {
+    "schema_version": "1.0",
+    "hostname": get_hostname(),
+    "uptime_seconds": get_uptime(),
+    "memory": get_memory(),
+    "load_avg": get_load_avg(),
+    "disks": get_disks(),
+    "services": services,
+    "failed_units": failed_units,
+    "oom_events_recent": 0,
+    "fail2ban": get_fail2ban(),
+    "ssh_auth_summary": get_ssh_auth_summary(),
+    "listeners": get_listeners(),
+    "firewall": get_firewall(),
+}
+
+print(json.dumps(snapshot))
+PY

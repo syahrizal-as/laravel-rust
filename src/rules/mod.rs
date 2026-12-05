@@ -1,0 +1,256 @@
+use laravel::model::create;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::models::RulePolicy;
+use crate::probes::ssh::CollectorSnapshot;
+
+#[derive(Debug, Clone)]
+pub struct RuleEvaluation {
+    pub rule_code: String,
+    pub severity: String,
+    pub title: String,
+    pub resource_key: String,
+    pub reason_code: String,
+    pub violated: bool,
+    pub recovered: bool,
+    pub evidence: Value,
+}
+
+const MVP_POLICIES: &[(&str, &str, &str)] = &[
+    ("HTTP_DOWN", "critical", "HTTP endpoint down"),
+    ("HTTP_SLOW", "warning", "HTTP endpoint latency high"),
+    ("TLS_INVALID", "critical", "TLS certificate invalid or expired"),
+    ("SSH_UNREACHABLE", "critical", "SSH target unreachable"),
+    ("HOST_KEY_CHANGED", "critical", "SSH host key changed"),
+    ("DISK_CRITICAL", "critical", "Disk usage critical (>= 92%)"),
+    ("DISK_HIGH", "warning", "Disk usage high (>= 85%)"),
+    ("INODE_HIGH", "warning", "Inode usage high (>= 85%)"),
+    ("OOM_EVENT", "critical", "Kernel OOM kill event detected"),
+    ("SERVICE_DOWN", "critical", "Systemd service inactive"),
+    ("FAIL2BAN_INACTIVE", "warning", "Fail2ban or sshd jail inactive"),
+    ("DB_PUBLIC_ANYWHERE", "critical", "Database port exposed to public"),
+];
+
+pub async fn seed_rule_policies() -> laravel::Result<()> {
+    for (code, severity, title) in MVP_POLICIES {
+        let existing = RulePolicy::query()
+            .filter(RulePolicy::code.eq(*code) & RulePolicy::version.eq(1))
+            .first()
+            .await?;
+
+        if existing.is_none() {
+            create!(RulePolicy {
+                code: (*code).to_owned(),
+                version: 1,
+                severity: (*severity).to_owned(),
+                title: (*title).to_owned(),
+                condition: json!({}),
+                recovery_condition: json!({}),
+                active: true,
+            })
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn compute_fingerprint(server_id: i64, rule_code: &str, resource_key: &str, policy_version: i32) -> String {
+    let normalized = resource_key.trim().to_lowercase();
+    let payload = format!("{server_id}:{rule_code}:{normalized}:{policy_version}");
+    let digest = Sha256::digest(payload.as_bytes());
+    hex::encode(digest)
+}
+
+pub fn evaluate_probe_result(
+    probe_type: &str,
+    status: &str,
+    reason_code: Option<&str>,
+    metrics: &Value,
+) -> Vec<RuleEvaluation> {
+    match probe_type {
+        "http" => evaluate_http(status, reason_code, metrics),
+        "tls" => evaluate_tls(status, reason_code),
+        "ssh" => evaluate_ssh(status, reason_code, metrics),
+        _ => Vec::new(),
+    }
+}
+
+fn evaluate_http(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec<RuleEvaluation> {
+    let mut out = Vec::new();
+    let down = status == "critical" || status == "unreachable";
+
+    out.push(RuleEvaluation {
+        rule_code: "HTTP_DOWN".to_owned(),
+        severity: "critical".to_owned(),
+        title: "HTTP endpoint down".to_owned(),
+        resource_key: "http:primary".to_owned(),
+        reason_code: reason_code.unwrap_or("HTTP_DOWN").to_owned(),
+        violated: down,
+        recovered: status == "success",
+        evidence: metrics.clone(),
+    });
+
+    if let Some(latency) = metrics.get("latency_ms").and_then(|v| v.as_i64())
+        && status == "success"
+    {
+        out.push(RuleEvaluation {
+            rule_code: "HTTP_SLOW".to_owned(),
+            severity: "warning".to_owned(),
+            title: "HTTP endpoint latency high".to_owned(),
+            resource_key: "http:primary".to_owned(),
+            reason_code: "HTTP_SLOW_LATENCY".to_owned(),
+            violated: latency > 3000,
+            recovered: latency < 2000,
+            evidence: json!({ "latency_ms": latency }),
+        });
+    }
+
+    out
+}
+
+fn evaluate_tls(status: &str, reason_code: Option<&str>) -> Vec<RuleEvaluation> {
+    vec![RuleEvaluation {
+        rule_code: "TLS_INVALID".to_owned(),
+        severity: "critical".to_owned(),
+        title: "TLS certificate invalid or expired".to_owned(),
+        resource_key: "tls:primary".to_owned(),
+        reason_code: reason_code.unwrap_or("TLS_CERTIFICATE_INVALID").to_owned(),
+        violated: status == "critical",
+        recovered: status == "success",
+        evidence: json!({ "status": status }),
+    }]
+}
+
+fn evaluate_ssh(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec<RuleEvaluation> {
+    let mut out = Vec::new();
+
+    if reason_code == Some("HOST_KEY_CHANGED") {
+        out.push(RuleEvaluation {
+            rule_code: "HOST_KEY_CHANGED".to_owned(),
+            severity: "critical".to_owned(),
+            title: "SSH host key changed".to_owned(),
+            resource_key: "ssh:host_key".to_owned(),
+            reason_code: "HOST_KEY_CHANGED".to_owned(),
+            violated: true,
+            recovered: false,
+            evidence: json!({ "reason": "HOST_KEY_CHANGED" }),
+        });
+        return out;
+    }
+
+    let ssh_down = status == "unreachable" || status == "auth_failed";
+    out.push(RuleEvaluation {
+        rule_code: "SSH_UNREACHABLE".to_owned(),
+        severity: "critical".to_owned(),
+        title: "SSH target unreachable".to_owned(),
+        resource_key: "ssh:22".to_owned(),
+        reason_code: reason_code.unwrap_or("SSH_UNREACHABLE").to_owned(),
+        violated: ssh_down,
+        recovered: status == "success",
+        evidence: json!({ "status": status }),
+    });
+
+    if status != "success" {
+        return out;
+    }
+
+    let Ok(snapshot) = serde_json::from_value::<CollectorSnapshot>(metrics.clone()) else {
+        return out;
+    };
+
+    for disk in &snapshot.disks {
+        let key = format!("disk:{}", disk.mount);
+        out.push(RuleEvaluation {
+            rule_code: "DISK_CRITICAL".to_owned(),
+            severity: "critical".to_owned(),
+            title: format!("Disk usage critical on {}", disk.mount),
+            resource_key: key.clone(),
+            reason_code: "DISK_USAGE_CRITICAL".to_owned(),
+            violated: disk.usage_percent >= 92.0,
+            recovered: disk.usage_percent < 88.0,
+            evidence: json!({ "mount": disk.mount, "usage_percent": disk.usage_percent }),
+        });
+
+        out.push(RuleEvaluation {
+            rule_code: "DISK_HIGH".to_owned(),
+            severity: "warning".to_owned(),
+            title: format!("Disk usage high on {}", disk.mount),
+            resource_key: key.clone(),
+            reason_code: "DISK_USAGE_HIGH".to_owned(),
+            violated: disk.usage_percent >= 85.0 && disk.usage_percent < 92.0,
+            recovered: disk.usage_percent < 80.0,
+            evidence: json!({ "mount": disk.mount, "usage_percent": disk.usage_percent }),
+        });
+
+        out.push(RuleEvaluation {
+            rule_code: "INODE_HIGH".to_owned(),
+            severity: "warning".to_owned(),
+            title: format!("Inode usage high on {}", disk.mount),
+            resource_key: format!("inode:{}", disk.mount),
+            reason_code: "INODE_USAGE_HIGH".to_owned(),
+            violated: disk.inode_percent >= 85.0,
+            recovered: disk.inode_percent < 80.0,
+            evidence: json!({ "mount": disk.mount, "inode_percent": disk.inode_percent }),
+        });
+    }
+
+    if snapshot.oom_events_recent > 0 {
+        out.push(RuleEvaluation {
+            rule_code: "OOM_EVENT".to_owned(),
+            severity: "critical".to_owned(),
+            title: "Kernel OOM kill event detected".to_owned(),
+            resource_key: "kernel:oom".to_owned(),
+            reason_code: "OOM_EVENT_DETECTED".to_owned(),
+            violated: true,
+            recovered: false,
+            evidence: json!({ "oom_events_recent": snapshot.oom_events_recent }),
+        });
+    }
+
+    for svc in &snapshot.services {
+        out.push(RuleEvaluation {
+            rule_code: "SERVICE_DOWN".to_owned(),
+            severity: "critical".to_owned(),
+            title: format!("Service {} is down", svc.name),
+            resource_key: format!("service:{}", svc.name),
+            reason_code: "SERVICE_INACTIVE".to_owned(),
+            violated: !svc.active,
+            recovered: svc.active,
+            evidence: json!({ "service": svc.name, "sub_state": svc.sub_state }),
+        });
+    }
+
+    if let Some(f2b) = &snapshot.fail2ban {
+        let unhealthy = !f2b.active || !f2b.sshd_jail_active;
+        out.push(RuleEvaluation {
+            rule_code: "FAIL2BAN_INACTIVE".to_owned(),
+            severity: "warning".to_owned(),
+            title: "Fail2ban or sshd jail inactive".to_owned(),
+            resource_key: "security:fail2ban".to_owned(),
+            reason_code: "FAIL2BAN_INACTIVE".to_owned(),
+            violated: unhealthy,
+            recovered: !unhealthy,
+            evidence: json!({
+                "active": f2b.active,
+                "sshd_jail_active": f2b.sshd_jail_active,
+            }),
+        });
+    }
+
+    if let Some(fw) = &snapshot.firewall {
+        out.push(RuleEvaluation {
+            rule_code: "DB_PUBLIC_ANYWHERE".to_owned(),
+            severity: "critical".to_owned(),
+            title: "Database port exposed to public".to_owned(),
+            resource_key: "security:db_exposure".to_owned(),
+            reason_code: "DB_PUBLIC_ANYWHERE".to_owned(),
+            violated: !fw.exposed_db_ports.is_empty(),
+            recovered: fw.exposed_db_ports.is_empty(),
+            evidence: json!({ "exposed_db_ports": fw.exposed_db_ports }),
+        });
+    }
+
+    out
+}
