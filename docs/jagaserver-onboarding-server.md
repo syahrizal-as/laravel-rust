@@ -3,10 +3,10 @@
 Panduan ini untuk pemula. Ikuti urutannya. Semua perintah di-copy ke terminal.
 
 Yang dibutuhkan:
-- IP server baru, misal `1.2.3.4`
+- IP server baru, misal `<NEW_SERVER_IP>`
 - Port SSH, biasanya `22`
 - Akun admin yang bisa `sudo` (misal `ubuntu`)
-- Server JagaServer: `43.157.203.242` (domain `server.izaldev.my.id`)
+- Server JagaServer: `<JAGASERVER_IP>` (domain `<JAGASERVER_DOMAIN>`)
 
 Istilah singkat:
 - **sentinel_ro** — akun khusus di server baru, hanya boleh membaca status dan menjalankan helper terbatas.
@@ -21,7 +21,7 @@ Istilah singkat:
 Dari laptop:
 
 ```bash
-ssh ubuntu@1.2.3.4
+ssh ubuntu@<NEW_SERVER_IP>
 sudo -n true && echo "SUDO OK"
 ```
 
@@ -48,7 +48,7 @@ Yang diharapkan: `uid=... (sentinel_ro)` dan password terkunci (tidak bisa login
 
 Kunci privat **tidak pernah** dikirim ke mana-mana. Yang dipasang hanya kunci publik.
 
-Di server JagaServer (`43.157.203.242`):
+Di server JagaServer (`<JAGASERVER_IP>`):
 
 ```bash
 sudo cat /opt/jagaserver/.ssh/id_ed25519_jagaserver.pub
@@ -85,25 +85,25 @@ Catatan: `restrict` mematikan port forwarding dan terminal interaktif; perintah 
 
 ## Langkah 5 — Ambil file helper dari server yang sudah jadi
 
-Cara termudah: copy dari Asabisa (`149.41.192.3`), karena semua helper di sana sudah terbukti jalan. Gunakan akun yang biasa Anda pakai untuk login ke Asabisa (misal `ubuntu`); kalau tidak bisa, copy dari server lain yang sudah terpasang JagaServer — isinya sama.
+Cara termudah: copy dari server referensi (`<REFERENCE_SERVER_IP>`), karena semua helper di sana sudah terbukti jalan. Gunakan akun yang biasa Anda pakai untuk login ke server referensi tersebut (misal `ubuntu`); kalau tidak bisa, copy dari server lain yang sudah terpasang JagaServer — isinya sama.
 
 Di laptop:
 
 ```bash
 mkdir -p ~/sentinel-files && cd ~/sentinel-files
-scp ubuntu@149.41.192.3:/usr/local/sbin/sentinel-collector \
-    ubuntu@149.41.192.3:/usr/local/sbin/sentinel-journal-ssh \
-    ubuntu@149.41.192.3:/usr/local/sbin/sentinel-read-conf \
-    ubuntu@149.41.192.3:/usr/local/sbin/sentinel-mysql-processlist \
-    ubuntu@149.41.192.3:/usr/local/sbin/sentinel-access \
-    ubuntu@149.41.192.3:/usr/local/sbin/sentinel-gateway .
+scp ubuntu@<REFERENCE_SERVER_IP>:/usr/local/sbin/sentinel-collector \
+    ubuntu@<REFERENCE_SERVER_IP>:/usr/local/sbin/sentinel-journal-ssh \
+    ubuntu@<REFERENCE_SERVER_IP>:/usr/local/sbin/sentinel-read-conf \
+    ubuntu@<REFERENCE_SERVER_IP>:/usr/local/sbin/sentinel-mysql-processlist \
+    ubuntu@<REFERENCE_SERVER_IP>:/usr/local/sbin/sentinel-access \
+    ubuntu@<REFERENCE_SERVER_IP>:/usr/local/sbin/sentinel-gateway .
 ls -l
 ```
 
 Lalu kirim ke server baru:
 
 ```bash
-scp ~/sentinel-files/* ubuntu@1.2.3.4:~/sentinel-files/
+scp ~/sentinel-files/* ubuntu@<NEW_SERVER_IP>:~/sentinel-files/
 ```
 
 Di server baru:
@@ -155,8 +155,8 @@ Harus muncul `parsed OK`. Kalau tidak, **jangan lanjut** — sudoers rusak bisa 
 Supaya server JagaServer bisa menghubungi server baru:
 
 ```bash
-sudo ufw allow from 43.157.203.242 to any port 22 proto tcp comment 'JagaServer worker'
-sudo ufw status | grep 43.157.203.242
+sudo ufw allow from <JAGASERVER_IP> to any port 22 proto tcp comment 'JagaServer worker'
+sudo ufw status | grep <JAGASERVER_IP>
 ```
 
 Kalau port SSH bukan 22, ganti `22` sesuai port (misal `3456`).
@@ -170,7 +170,7 @@ Jangan buka `3306`, `5432`, atau `6379` ke internet. Database tetap lewat SSH tu
 Di server JagaServer:
 
 ```bash
-sudo -u jagaserver ssh-keyscan -p 22 -H 1.2.3.4 >> /opt/jagaserver/.ssh/known_hosts
+sudo -u jagaserver ssh-keyscan -p 22 -H <NEW_SERVER_IP> >> /opt/jagaserver/.ssh/known_hosts
 sudo chown jagaserver:jagaserver /opt/jagaserver/.ssh/known_hosts
 sudo chmod 600 /opt/jagaserver/.ssh/known_hosts
 ```
@@ -186,7 +186,7 @@ Masih di JagaServer:
 ```bash
 sudo -u jagaserver ssh -i /opt/jagaserver/.ssh/id_ed25519_jagaserver \
   -o BatchMode=yes -o StrictHostKeyChecking=yes \
-  sentinel_ro@1.2.3.4 "access list"
+  sentinel_ro@<NEW_SERVER_IP> "access list"
 ```
 
 Harus keluar JSON seperti:
@@ -199,7 +199,7 @@ Lalu uji data collector:
 
 ```bash
 sudo -u jagaserver ssh -i /opt/jagaserver/.ssh/id_ed25519_jagaserver \
-  sentinel_ro@1.2.3.4 snapshot | head -c 120
+  sentinel_ro@<NEW_SERVER_IP> snapshot | head -c 120
 ```
 
 Harus mulai dengan `{"schema_version": "1.0", "hostname": ...`.
@@ -210,7 +210,7 @@ Kalau dua uji ini gagal, jangan lanjut ke UI — lihat bagian Troubleshooting.
 
 ## Langkah 10 — Tambah server di JagaServer
 
-1. Buka `https://server.izaldev.my.id/servers`.
+1. Buka `https://<JAGASERVER_DOMAIN>/servers`.
 2. Klik **Add Server**.
 3. Isi:
    - **Label**: nama yang mudah dikenali, misal `Server Jakarta 2`
@@ -252,7 +252,7 @@ sudo rm -f /etc/sudoers.d/sentinel-ro /etc/sudoers.d/sentinel-access
 sudo rm -f /usr/local/sbin/sentinel-collector /usr/local/sbin/sentinel-journal-ssh \
            /usr/local/sbin/sentinel-read-conf /usr/local/sbin/sentinel-mysql-processlist \
            /usr/local/sbin/sentinel-access /usr/local/sbin/sentinel-gateway
-sudo ufw delete allow from 43.157.203.242 to any port 22 proto tcp
+sudo ufw delete allow from <JAGASERVER_IP> to any port 22 proto tcp
 sudo deluser --remove-home sentinel_ro
 ```
 
@@ -266,7 +266,7 @@ Lalu hapus server dari UI JagaServer.
 - [ ] `authorized_keys` berisi `restrict,command="/usr/local/sbin/sentinel-gateway"`
 - [ ] 6 helper ada di `/usr/local/sbin/`, owner root, mode 755
 - [ ] 2 file sudoers valid (`visudo -cf` → parsed OK)
-- [ ] UFW mengizinkan `43.157.203.242` ke port SSH
+- [ ] UFW mengizinkan `<JAGASERVER_IP>` ke port SSH
 - [ ] `access list` mengembalikan JSON `ok: true`
 - [ ] `snapshot` mengembalikan JSON `schema_version`
 - [ ] Server ditambahkan di UI + SSH port benar
