@@ -183,7 +183,7 @@ async fn expire_pending_change_requests(bot_token: &str, chat_id: &str) -> larav
     Ok(())
 }
 
-async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::Result<(bool, String)> {
+pub async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::Result<(bool, String)> {
     let server = Server::find(cr.server_id).await?;
     let now = laravel::now();
 

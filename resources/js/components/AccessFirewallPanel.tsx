@@ -78,6 +78,7 @@ interface ChangeRequestItem {
     expires_at: string;
     result: string | null;
     created_at: string;
+    can_decide_inline?: boolean;
 }
 
 export interface AccessFirewallData {
@@ -105,6 +106,7 @@ type ConfirmAction =
       }
     | { type: 'revoke'; rule: AccessRuleItem; needsApproval: boolean }
     | { type: 'unban'; serverId: number; serverLabel: string; ip: string }
+    | { type: 'cr_decide'; cr: ChangeRequestItem; decision: 'approve' | 'reject' }
     | { type: 'lock' };
 
 function formatWib(raw: string | null | undefined): string {
@@ -265,6 +267,21 @@ export default function AccessFirewallPanel({
             return;
         }
 
+        if (confirm.type === 'cr_decide') {
+            router.post(
+                `/access/change-requests/${confirm.cr.id}/${confirm.decision}`,
+                {},
+                {
+                    preserveScroll: true,
+                    onFinish: () => {
+                        setSubmitting(false);
+                        setConfirm(null);
+                    },
+                },
+            );
+            return;
+        }
+
         if (confirm.type === 'lock') {
             lockForm.setData('confirmation', lockConfirmation);
             router.post(
@@ -308,8 +325,8 @@ export default function AccessFirewallPanel({
                 {locked && (
                     <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
                         <p className="font-semibold">
-                            Access control terkunci untuk semua server ({servers.map((s) => s.label).join(', ') || '0 server'}
-                            ) — buka lewat CLI server
+                            Access control terkunci untuk semua server (
+                            {servers.map((s) => s.label).join(', ') || '0 server'}) — buka lewat CLI server
                         </p>
                         <p className="mt-1 text-xs opacity-90">
                             Semua aksi tulis (allow, revoke, unban) dinonaktifkan sementara. Jalankan{' '}
@@ -704,12 +721,13 @@ export default function AccessFirewallPanel({
                                     <th className="px-4 py-2.5">Status</th>
                                     <th className="px-4 py-2.5">Kedaluwarsa (WIB)</th>
                                     <th className="px-4 py-2.5">Hasil</th>
+                                    <th className="px-4 py-2.5 text-right">Aksi</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                 {changeRequests.length === 0 ? (
                                     <tr>
-                                        <td colSpan={8} className="px-4 py-5 text-center text-slate-500">
+                                        <td colSpan={9} className="px-4 py-5 text-center text-slate-500">
                                             Belum ada permintaan approval.
                                         </td>
                                     </tr>
@@ -736,6 +754,40 @@ export default function AccessFirewallPanel({
                                             <td className="px-4 py-2.5 text-slate-500">{formatWib(cr.expires_at)}</td>
                                             <td className="max-w-xs truncate px-4 py-2.5 text-slate-500">
                                                 {cr.result ?? '-'}
+                                            </td>
+                                            <td className="px-4 py-2.5 text-right">
+                                                {cr.can_decide_inline && !locked ? (
+                                                    <div className="inline-flex gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setConfirm({
+                                                                    type: 'cr_decide',
+                                                                    cr,
+                                                                    decision: 'approve',
+                                                                })
+                                                            }
+                                                            className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                                                        >
+                                                            Approve
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setConfirm({
+                                                                    type: 'cr_decide',
+                                                                    cr,
+                                                                    decision: 'reject',
+                                                                })
+                                                            }
+                                                            className="rounded border border-rose-500/40 px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
+                                                        >
+                                                            Reject
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <span className="text-slate-400">-</span>
+                                                )}
                                             </td>
                                         </tr>
                                     ))
@@ -829,6 +881,10 @@ export default function AccessFirewallPanel({
                                     ? 'Konfirmasi Cabut Rule'
                                     : 'Konfirmasi Hapus Riwayat Rule')}
                             {confirm.type === 'unban' && 'Konfirmasi Unban IP'}
+                            {confirm.type === 'cr_decide' &&
+                                (confirm.decision === 'approve'
+                                    ? 'Konfirmasi Approve Permintaan'
+                                    : 'Konfirmasi Reject Permintaan')}
                             {confirm.type === 'lock' && 'Konfirmasi Kunci Access Control'}
                         </h3>
 
@@ -873,6 +929,23 @@ export default function AccessFirewallPanel({
                                     </ul>
                                 </>
                             )}
+                            {confirm.type === 'cr_decide' && (
+                                <>
+                                    <p>
+                                        {confirm.decision === 'approve'
+                                            ? 'Anda akan menyetujui dan langsung mengeksekusi permintaan berikut (IP sama):'
+                                            : 'Anda akan menolak permintaan berikut:'}
+                                    </p>
+                                    <ul className="space-y-1 rounded-lg bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
+                                        <li>Kind: {confirm.cr.kind}</li>
+                                        <li>Server: {confirm.cr.server_label}</li>
+                                        <li>
+                                            Target: {confirm.cr.payload.ip ?? '-'}:{confirm.cr.payload.port ?? '-'}
+                                        </li>
+                                        <li>Requester IP: {confirm.cr.requester_ip}</li>
+                                    </ul>
+                                </>
+                            )}
                             {confirm.type === 'lock' && (
                                 <div className="space-y-3">
                                     <p>
@@ -888,8 +961,8 @@ export default function AccessFirewallPanel({
                                         ))}
                                     </ul>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        Setelah dikunci, seluruh aksi allow, revoke, dan unban di halaman ini dinonaktifkan
-                                        sampai dibuka lewat CLI server.
+                                        Setelah dikunci, seluruh aksi allow, revoke, dan unban di halaman ini
+                                        dinonaktifkan sampai dibuka lewat CLI server.
                                     </p>
                                     <input
                                         type="text"

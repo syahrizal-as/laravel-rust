@@ -1,4 +1,4 @@
-mod access;
+pub(crate) mod access;
 mod inspire;
 mod monitor;
 mod rbac;

@@ -95,6 +95,7 @@ pub struct ChangeRequestItem {
     expires_at: Timestamp,
     result: Option<String>,
     created_at: Timestamp,
+    can_decide_inline: bool,
 }
 
 #[derive(Serialize)]
@@ -281,6 +282,7 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
                 .requested_by
                 .and_then(|id| user_map.get(&id).map(|(n, _)| n.clone()))
                 .unwrap_or_else(|| "System".to_owned());
+            let can_decide_inline = is_owner && cr.status == "pending" && cr.requester_ip == detected.ip;
             ChangeRequestItem {
                 id: cr.id,
                 kind: cr.kind,
@@ -296,6 +298,7 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
                 expires_at: cr.expires_at,
                 result: cr.result,
                 created_at: cr.created_at,
+                can_decide_inline,
             }
         })
         .collect();
@@ -1053,5 +1056,130 @@ pub async fn lock(
         "status",
         "Access Control berhasil dikunci. Unlock hanya dapat dilakukan via CLI server.",
     );
+    Ok(Redirect::back())
+}
+
+async fn validate_inline_decision(user: &User, cr: &mut ChangeRequest, detected_ip: &str) -> laravel::Result<()> {
+    let is_owner = ensure_owner_or_operator(user).await?;
+    if !is_owner {
+        return Err(laravel::abort(403));
+    }
+    ensure_unlocked().await?;
+    enforce_access_rate_limit(user.id).await?;
+
+    if cr.requester_ip != detected_ip {
+        return Err(laravel::abort(403));
+    }
+    if cr.status != "pending" {
+        invalid!(change_request => format!("Permintaan sudah berstatus: {}", cr.status));
+    }
+    if cr.expires_at < laravel::now().into() {
+        update!(cr {
+            status: "expired",
+            result: Some("Expired before decision".to_owned()),
+        })
+        .await?;
+        invalid!(change_request => "Permintaan approval sudah kedaluwarsa.");
+    }
+    Ok(())
+}
+
+pub async fn approve_change_request(
+    Authenticated(user): Authenticated<User>,
+    mut cr: ChangeRequest,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    let detected = detect_client_ip(&request);
+    validate_inline_decision(&user, &mut cr, &detected.ip).await?;
+
+    update!(cr {
+        status: "approved",
+        decided_at: Some(laravel::now()),
+    })
+    .await?;
+
+    let (ok, summary) = crate::console::access::apply_approved_change_request(&mut cr).await?;
+    update!(cr {
+        status: if ok { "applied" } else { "failed" },
+        applied_at: Some(laravel::now()),
+        result: Some(summary.clone()),
+    })
+    .await?;
+
+    if let Some(msg_id) = cr.telegram_message_id {
+        let (bot_token, chat_id) = notifications::resolve_telegram_config().await;
+        if !bot_token.trim().is_empty() && !chat_id.trim().is_empty() {
+            let text = format!(
+                "{summary}\n(Disetujui oleh {} via Dashboard, IP {})",
+                user.email, detected.ip
+            );
+            let _ = notifications::edit_telegram_message(&bot_token, &chat_id, msg_id, &text).await;
+        }
+    }
+
+    AuditLog::record(
+        Some(user.id),
+        if ok {
+            "access.approval_applied"
+        } else {
+            "access.approval_failed"
+        },
+        "change_request",
+        Some(cr.id.to_string()),
+        Some(serde_json::json!({
+            "kind": cr.kind,
+            "via": "dashboard_same_ip",
+            "summary": summary,
+        })),
+        Some(detected.ip),
+    )
+    .await?;
+
+    session.flash("status", summary);
+    Ok(Redirect::back())
+}
+
+pub async fn reject_change_request(
+    Authenticated(user): Authenticated<User>,
+    mut cr: ChangeRequest,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    let detected = detect_client_ip(&request);
+    validate_inline_decision(&user, &mut cr, &detected.ip).await?;
+
+    update!(cr {
+        status: "rejected",
+        decided_at: Some(laravel::now()),
+        result: Some("Rejected by owner via Dashboard (same IP)".to_owned()),
+    })
+    .await?;
+
+    if let Some(msg_id) = cr.telegram_message_id {
+        let (bot_token, chat_id) = notifications::resolve_telegram_config().await;
+        if !bot_token.trim().is_empty() && !chat_id.trim().is_empty() {
+            let text = format!(
+                "❌ Rejected: Change Request #{} ({}) oleh {} via Dashboard (IP {})",
+                cr.id, cr.kind, user.email, detected.ip
+            );
+            let _ = notifications::edit_telegram_message(&bot_token, &chat_id, msg_id, &text).await;
+        }
+    }
+
+    AuditLog::record(
+        Some(user.id),
+        "access.approval_rejected",
+        "change_request",
+        Some(cr.id.to_string()),
+        Some(serde_json::json!({
+            "kind": cr.kind,
+            "via": "dashboard_same_ip",
+        })),
+        Some(detected.ip),
+    )
+    .await?;
+
+    session.flash("status", format!("Change Request #{} berhasil ditolak.", cr.id));
     Ok(Redirect::back())
 }
