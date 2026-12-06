@@ -1,3 +1,4 @@
+use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -82,8 +83,7 @@ pub async fn deliver_telegram_alert(alert_id: i64, server_label: &str, event_typ
         }
     };
 
-    let bot_token = std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default();
-    let chat_id = std::env::var("TELEGRAM_CHAT_ID").unwrap_or_default();
+    let (bot_token, chat_id) = resolve_telegram_config().await;
     let app_url = laravel::config().app.url.clone();
 
     if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
@@ -134,6 +134,69 @@ pub async fn deliver_telegram_alert(alert_id: i64, server_label: &str, event_typ
             })
             .await?;
         }
+    }
+
+    Ok(())
+}
+
+pub async fn get_setting(key: &str) -> Option<String> {
+    db::query!("SELECT setting_value FROM system_settings WHERE setting_key = {key} LIMIT 1")
+        .scalar::<String>()
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+pub async fn set_setting(key: &str, value: &str) -> laravel::Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        db::query!("DELETE FROM system_settings WHERE setting_key = {key}")
+            .delete()
+            .await?;
+    } else {
+        db::query!(
+            "INSERT INTO system_settings (setting_key, setting_value, created_at, updated_at)
+             VALUES ({key}, {trimmed}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+             ON CONFLICT (setting_key)
+             DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP"
+        )
+        .insert()
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn resolve_telegram_config() -> (String, String) {
+    let db_token = get_setting("telegram_bot_token").await;
+    let db_chat = get_setting("telegram_chat_id").await;
+
+    let bot_token = db_token.unwrap_or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default());
+    let chat_id = db_chat.unwrap_or_else(|| std::env::var("TELEGRAM_CHAT_ID").unwrap_or_default());
+    (bot_token, chat_id)
+}
+
+pub async fn send_test_message(text: &str) -> Result<(), String> {
+    let (bot_token, chat_id) = resolve_telegram_config().await;
+
+    if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
+        return Err("TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum diisi.".to_owned());
+    }
+
+    let url = format!("https://api.telegram.org/bot{bot_token}/sendMessage");
+    let response = client::post(&url)
+        .json(json!({
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": true,
+        }))
+        .timeout(10.seconds())
+        .await
+        .map_err(|e| format!("Gagal menghubungi Telegram API: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Telegram API mengembalikan HTTP {}", response.status().as_u16()));
     }
 
     Ok(())

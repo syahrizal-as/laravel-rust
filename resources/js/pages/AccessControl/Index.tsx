@@ -26,12 +26,38 @@ interface PermissionItem {
     description: string | null;
 }
 
+interface TelegramStatus {
+    token_configured: boolean;
+    token_masked: string | null;
+    chat_id_configured: boolean;
+    chat_id: string;
+}
+
+interface ScheduleEntry {
+    command: string;
+    cadence: string;
+    description: string;
+    scope: string;
+}
+
+interface MonitoringRunItem {
+    id: number;
+    trigger: string;
+    status: string;
+    expected_jobs: number;
+    completed_jobs: number;
+    started_at: string;
+}
+
 interface AccessControlProps {
     users: UserItem[];
     currentUserId: number;
     roles: RoleItem[];
     permissions: PermissionItem[];
     menus: NavMenuItem[];
+    telegramStatus: TelegramStatus;
+    schedules: ScheduleEntry[];
+    recentRuns: MonitoringRunItem[];
 }
 
 export default function AccessControlIndex({
@@ -40,9 +66,33 @@ export default function AccessControlIndex({
     roles,
     permissions,
     menus,
+    telegramStatus,
+    schedules,
+    recentRuns,
 }: AccessControlProps) {
     const [showCreate, setShowCreate] = useState(false);
     const [editingUser, setEditingUser] = useState<UserItem | null>(null);
+    const [testingTelegram, setTestingTelegram] = useState(false);
+    const [telegramMsg, setTelegramMsg] = useState<{ ok: boolean; text: string } | null>(null);
+    const [showBotToken, setShowBotToken] = useState(false);
+    const [dispatchingAll, setDispatchingAll] = useState(false);
+
+    const telegramForm = useForm({
+        bot_token: '',
+        chat_id: telegramStatus.chat_id ?? '',
+    });
+
+    const submitTelegram = (e: FormEvent) => {
+        e.preventDefault();
+        setTelegramMsg(null);
+        telegramForm.post('/access-control/telegram', {
+            preserveScroll: true,
+            onSuccess: () => {
+                telegramForm.reset('bot_token');
+                setTelegramMsg({ ok: true, text: '✓ Pengaturan Telegram berhasil disimpan.' });
+            },
+        });
+    };
 
     const createForm = useForm({
         name: '',
@@ -115,9 +165,203 @@ export default function AccessControlIndex({
         );
     };
 
+    const sendTestTelegram = () => {
+        setTestingTelegram(true);
+        setTelegramMsg(null);
+        router.post(
+            '/access-control/telegram/test',
+            {},
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    setTelegramMsg({ ok: true, text: '✓ Pesan test berhasil dikirim ke Telegram.' });
+                },
+                onError: (errs) => {
+                    const first = Object.values(errs)[0] ?? 'Gagal mengirim pesan test ke Telegram.';
+                    setTelegramMsg({ ok: false, text: first });
+                },
+                onFinish: () => setTestingTelegram(false),
+            },
+        );
+    };
+
+    const dispatchAllProbes = () => {
+        setDispatchingAll(true);
+        router.post(
+            '/access-control/schedules/dispatch',
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => setDispatchingAll(false),
+            },
+        );
+    };
+
     return (
-        <AppLayout title="Access Control (Users, RBAC & Menus)">
+        <AppLayout title="Access Control (Users, RBAC & Integrations)">
             <div className="space-y-8">
+                <div className="grid gap-6 lg:grid-cols-2">
+                    <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                                    Telegram Alert Integration
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Isi langsung token & Chat ID di sini (tersimpan di database, langsung aktif tanpa
+                                    restart worker).
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={sendTestTelegram}
+                                disabled={
+                                    testingTelegram ||
+                                    !telegramStatus.token_configured ||
+                                    !telegramStatus.chat_id_configured
+                                }
+                                className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs font-semibold text-sky-700 transition hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+                            >
+                                {testingTelegram ? 'Sending...' : 'Test Telegram (All Servers)'}
+                            </button>
+                        </div>
+
+                        <form onSubmit={submitTelegram} className="mt-4 space-y-3">
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                <div>
+                                    <div className="flex items-center justify-between">
+                                        <label className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                            TELEGRAM_BOT_TOKEN
+                                        </label>
+                                        {telegramStatus.token_configured && (
+                                            <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                                                Active: {telegramStatus.token_masked}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="relative mt-1">
+                                        <input
+                                            type={showBotToken ? 'text' : 'password'}
+                                            value={telegramForm.data.bot_token}
+                                            onChange={(e) => telegramForm.setData('bot_token', e.target.value)}
+                                            placeholder={
+                                                telegramStatus.token_configured
+                                                    ? 'Kosongkan jika tidak diubah'
+                                                    : '123456:ABC-DEF...'
+                                            }
+                                            className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 pl-3 pr-14 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowBotToken((v) => !v)}
+                                            className="absolute inset-y-0 right-0 px-2.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+                                        >
+                                            {showBotToken ? 'Hide' : 'Show'}
+                                        </button>
+                                    </div>
+                                    {telegramForm.errors.bot_token && (
+                                        <p className="mt-1 text-[11px] text-rose-500">
+                                            {telegramForm.errors.bot_token}
+                                        </p>
+                                    )}
+                                </div>
+
+                                <div>
+                                    <label className="block font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                        TELEGRAM_CHAT_ID
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={telegramForm.data.chat_id}
+                                        onChange={(e) => telegramForm.setData('chat_id', e.target.value)}
+                                        placeholder="-1001234567890"
+                                        className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                                    />
+                                    {telegramForm.errors.chat_id && (
+                                        <p className="mt-1 text-[11px] text-rose-500">{telegramForm.errors.chat_id}</p>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="text-xs">
+                                    {telegramMsg && (
+                                        <span
+                                            className={`font-medium ${
+                                                telegramMsg.ok
+                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                    : 'text-rose-600 dark:text-rose-400'
+                                            }`}
+                                        >
+                                            {telegramMsg.text}
+                                        </span>
+                                    )}
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={telegramForm.processing}
+                                    className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-600 disabled:opacity-50"
+                                >
+                                    {telegramForm.processing ? 'Saving...' : 'Save Telegram'}
+                                </button>
+                            </div>
+                        </form>
+                    </section>
+
+                    <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                                    Active Schedules (All Servers)
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Jadwal otomatis di <code>schedule:work</code> & riwayat eksekusi terakhir.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={dispatchAllProbes}
+                                disabled={dispatchingAll}
+                                className="rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-sky-600 disabled:opacity-50"
+                            >
+                                {dispatchingAll ? 'Dispatching...' : 'Run monitor:dispatch Now'}
+                            </button>
+                        </div>
+
+                        <div className="mt-4 divide-y divide-slate-200 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                            {schedules.map((sch) => (
+                                <div key={sch.command} className="px-4 py-2.5 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="font-mono font-semibold text-sky-600 dark:text-sky-300">
+                                            {sch.command}
+                                        </span>
+                                        <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                            {sch.cadence} · {sch.scope}
+                                        </span>
+                                    </div>
+                                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                        {sch.description}
+                                    </p>
+                                </div>
+                            ))}
+                        </div>
+
+                        {recentRuns.length > 0 && (
+                            <div className="mt-3 text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                    Last Run:
+                                </span>{' '}
+                                <span className="font-mono">
+                                    #{recentRuns[0].id} ({recentRuns[0].trigger}) · {recentRuns[0].status} ·{' '}
+                                    {recentRuns[0].completed_jobs}/{recentRuns[0].expected_jobs} checks ·{' '}
+                                    {recentRuns[0].started_at}
+                                </span>
+                            </div>
+                        )}
+                    </section>
+                </div>
+
                 <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
                     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                         <div>

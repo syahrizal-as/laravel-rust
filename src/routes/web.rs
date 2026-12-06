@@ -47,6 +47,9 @@ pub fn routes(route: &mut Router) {
         route.post("/access-control/users", access_control::store_user);
         route.patch("/access-control/users/{user}", access_control::update_user);
         route.delete("/access-control/users/{user}", access_control::destroy_user);
+        route.post("/access-control/telegram", access_control::save_telegram);
+        route.post("/access-control/telegram/test", access_control::test_telegram);
+        route.post("/access-control/schedules/dispatch", access_control::dispatch_all_probes);
     });
 
     route.fallback(async || laravel::abort(404));

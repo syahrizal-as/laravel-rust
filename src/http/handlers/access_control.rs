@@ -7,7 +7,9 @@ use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 use serde::Serialize;
 
-use crate::models::{AuditLog, Menu, Permission, RbacPolicy, Role, User};
+use crate::actions::dispatch_monitoring_run;
+use crate::models::{AuditLog, Menu, MonitoringRun, Permission, RbacPolicy, Role, Server, User};
+use crate::notifications;
 
 #[derive(Serialize)]
 struct RoleWithPermissions {
@@ -26,6 +28,44 @@ struct UserSummary {
     roles: Vec<String>,
     last_login_at: Option<String>,
     created_at: String,
+}
+
+#[derive(Serialize)]
+struct TelegramStatus {
+    token_configured: bool,
+    token_masked: Option<String>,
+    chat_id_configured: bool,
+    chat_id: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct SaveTelegramInput {
+    pub bot_token: Option<String>,
+    #[validate(required, max_length(120))]
+    pub chat_id: String,
+}
+
+#[derive(Serialize)]
+struct ScheduleEntry {
+    command: String,
+    cadence: String,
+    description: String,
+    scope: String,
+}
+
+fn mask_secret_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return Some("••••••••".to_owned());
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
+    Some(format!("{prefix}••••{suffix}"))
 }
 
 #[laravel::input]
@@ -74,6 +114,34 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     let permissions = Permission::query().order_by(Permission::name.asc()).get().await?;
     let menus = Menu::query().order_by(Menu::sort_order.asc()).get().await?;
     let users = User::query().order_by(User::id.asc()).get().await?;
+    let recent_runs = MonitoringRun::query()
+        .order_by(MonitoringRun::started_at.desc())
+        .limit(10)
+        .get()
+        .await?;
+
+    let (bot_token, chat_id) = notifications::resolve_telegram_config().await;
+    let telegram_status = TelegramStatus {
+        token_configured: !bot_token.trim().is_empty(),
+        token_masked: mask_secret_value(&bot_token),
+        chat_id_configured: !chat_id.trim().is_empty(),
+        chat_id: chat_id.trim().to_owned(),
+    };
+
+    let schedules = vec![
+        ScheduleEntry {
+            command: "monitor:dispatch".to_owned(),
+            cadence: "Every 5 minutes".to_owned(),
+            description: "Run HTTP, TLS, TCP & SSH probes for all active (non-retired) servers".to_owned(),
+            scope: "All active servers".to_owned(),
+        },
+        ScheduleEntry {
+            command: "retention:prune".to_owned(),
+            cadence: "Daily (02:00)".to_owned(),
+            description: "Remove raw probe_results older than 30 days".to_owned(),
+            scope: "Database housekeeping".to_owned(),
+        },
+    ];
 
     let mut user_items = Vec::with_capacity(users.len());
     for u in users {
@@ -118,6 +186,9 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             roles => role_items,
             permissions,
             menus,
+            telegramStatus => telegram_status,
+            schedules,
+            recentRuns => recent_runs,
         },
     ))
 }
@@ -340,6 +411,113 @@ pub async fn destroy_user(
             "email": target_email,
         })),
         Some(ip),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn save_telegram(
+    Authenticated(user): Authenticated<User>,
+    input: ValidRequest<SaveTelegramInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    let token_input = input
+        .bot_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (existing_token, _) = notifications::resolve_telegram_config().await;
+    if token_input.is_none() && existing_token.trim().is_empty() {
+        invalid!(bot_token => "TELEGRAM_BOT_TOKEN is required when not already configured.");
+    }
+
+    if let Some(token) = token_input {
+        notifications::set_setting("telegram_bot_token", token).await?;
+    }
+    notifications::set_setting("telegram_chat_id", input.chat_id.trim()).await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "telegram.configured",
+        "notification",
+        None,
+        Some(serde_json::json!({
+            "token_updated": token_input.is_some(),
+            "chat_id": input.chat_id.trim(),
+        })),
+        Some(input.request().ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn test_telegram(Authenticated(user): Authenticated<User>, req: Request) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    let servers = Server::query()
+        .filter(Server::lifecycle_status.ne("retired"))
+        .order_by(Server::label.asc())
+        .get()
+        .await?;
+
+    let server_list = if servers.is_empty() {
+        "- (belum ada server aktif)".to_owned()
+    } else {
+        servers
+            .iter()
+            .map(|s| format!("• {} ({}) [{}]", s.label, s.hostname, s.lifecycle_status))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let msg = format!(
+        "[JagaServer Test]\nNotifikasi Telegram berhasil terhubung.\nServer aktif ({} host):\n{}\nWaktu: {} WIB",
+        servers.len(),
+        server_list,
+        laravel::now()
+    );
+
+    if let Err(err) = notifications::send_test_message(&msg).await {
+        invalid!(telegram => err);
+    }
+
+    AuditLog::record(
+        Some(user.id),
+        "telegram.test_sent",
+        "notification",
+        None,
+        Some(serde_json::json!({
+            "servers_count": servers.len(),
+        })),
+        Some(req.ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn dispatch_all_probes(
+    Authenticated(user): Authenticated<User>,
+    req: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    let run = dispatch_monitoring_run("manual", None, laravel::now().into()).await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "monitoring.dispatched_all",
+        "monitoring_run",
+        Some(run.id.to_string()),
+        Some(serde_json::json!({
+            "expected_jobs": run.expected_jobs,
+            "trigger": run.trigger,
+        })),
+        Some(req.ip().to_string()),
     )
     .await?;
 
