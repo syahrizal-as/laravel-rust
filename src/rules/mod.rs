@@ -34,6 +34,14 @@ const MVP_POLICIES: &[(&str, &str, &str)] = &[
     ("WEB_ERROR_LOG", "warning", "Repeated web error log on domain"),
     ("WEB_LOG_MISSING", "warning", "Web domain log missing or incomplete"),
     ("LOGIN_FAILED_BURST", "warning", "Failed login burst on domain"),
+    ("APP_LOGIN_FAILED_BURST", "warning", "App login failed burst on domain"),
+    ("APP_LOGIN_NEW_IP", "warning", "New login IP for user on domain"),
+    ("APP_EXCEPTION_NEW", "warning", "New application exception on domain"),
+    (
+        "APP_EXCEPTION_SPIKE",
+        "critical",
+        "Application exception spike on domain",
+    ),
 ];
 
 pub async fn seed_rule_policies() -> laravel::Result<()> {
@@ -262,7 +270,7 @@ fn evaluate_ssh(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec
         } else {
             0.0
         };
-        let spike_5xx = wd.status_5xx >= 10 || (wd.status_5xx > 0 && ratio_5xx > 0.02);
+        let spike_5xx = wd.status_5xx >= 10 || (wd.requests >= 20 && ratio_5xx > 0.02);
         out.push(RuleEvaluation {
             rule_code: "WEB_5XX_SPIKE".to_owned(),
             severity: "critical".to_owned(),

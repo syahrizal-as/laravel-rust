@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Read;
 
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
@@ -7,12 +8,13 @@ use laravel::prelude::*;
 use laravel::time::SignedDuration;
 use laravel::validation::{ValidRequest, invalid};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::geoip;
 use crate::http::handlers::server_probes::ensure_default_checks_for_server;
 use crate::models::{
-    Alert, AuditLog, CheckDefinition, DomainLogSummary, Endpoint, MaintenanceWindow, ProbeResult, Server, ServerCheck,
-    ServerPolicy, User,
+    Alert, AuditLog, CheckDefinition, DomainEvent, DomainLogSummary, Endpoint, IngestToken, MaintenanceWindow,
+    ProbeResult, Server, ServerCheck, ServerPolicy, User,
 };
 
 #[derive(Serialize)]
@@ -28,10 +30,28 @@ pub struct DomainCardSummary {
     pub status_4xx: i32,
     pub status_5xx: i32,
     pub login_paths: serde_json::Value,
+    pub top_paths: serde_json::Value,
     pub top_errors: serde_json::Value,
     pub parse_errors: i32,
     pub collected_at: laravel::time::Timestamp,
     pub sparkline_24h: Vec<i32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestTokenSummary {
+    pub id: i64,
+    pub name: String,
+    pub last_used_at: Option<laravel::time::Timestamp>,
+    pub revoked_at: Option<laravel::time::Timestamp>,
+    pub created_at: laravel::time::Timestamp,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct NewIngestTokenInput {
+    #[validate(required, max_length(100))]
+    pub name: String,
 }
 
 #[laravel::query]
@@ -206,6 +226,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
                 status_4xx: latest.status_4xx,
                 status_5xx: latest.status_5xx,
                 login_paths: latest.login_paths,
+                top_paths: latest.top_paths,
                 top_errors: latest.top_errors,
                 parse_errors: latest.parse_errors,
                 collected_at: latest.collected_at,
@@ -214,6 +235,21 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
         })
         .collect();
     domain_summaries.sort_by(|a, b| b.status_5xx.cmp(&a.status_5xx).then_with(|| a.domain.cmp(&b.domain)));
+
+    let ingest_tokens: Vec<IngestTokenSummary> = IngestToken::query()
+        .filter(IngestToken::server_id.eq(server.id))
+        .order_by(IngestToken::created_at.desc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|t| IngestTokenSummary {
+            id: t.id,
+            name: t.name,
+            last_used_at: t.last_used_at,
+            revoked_at: t.revoked_at,
+            created_at: t.created_at,
+        })
+        .collect();
 
     Ok(inertia::render(
         "Servers/Show",
@@ -225,6 +261,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
             latestSshProbe => latest_ssh_probe,
             openAlerts => open_alerts,
             domainSummaries => domain_summaries,
+            ingestTokens => ingest_tokens,
             sshPort => ssh_port,
             ipGeo => ip_geo,
             canManage => can_manage,
@@ -252,14 +289,100 @@ pub async fn show_domain(
         .get()
         .await?;
 
+    let events = DomainEvent::query()
+        .filter(DomainEvent::server_id.eq(server.id) & DomainEvent::domain.eq(domain.as_str()))
+        .order_by(DomainEvent::occurred_at.desc())
+        .limit(200)
+        .get()
+        .await?;
+
     Ok(inertia::render(
         "Servers/DomainShow",
         props! {
             server,
             domain,
             summaries,
+            events,
         },
     ))
+}
+
+pub async fn store_ingest_token(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    session: Session,
+    input: ValidRequest<NewIngestTokenInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(ServerPolicy::update, &server).await?;
+
+    let mut buf = [0u8; 24];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    }
+    let raw_secret: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+    let secret_hash = hex::encode(Sha256::digest(raw_secret.as_bytes()));
+    let name = input.name.trim().to_owned();
+
+    let token = create!(IngestToken {
+        server_id: server.id,
+        name: name.clone(),
+        secret_hash,
+        scopes: serde_json::json!(["events"]),
+        last_used_at: None,
+        revoked_at: None,
+        created_at: laravel::now(),
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "ingest_token.created",
+        "ingest_token",
+        Some(token.id.to_string()),
+        Some(serde_json::json!({ "server_id": server.id, "name": name })),
+        Some(input.request().ip().to_string()),
+    )
+    .await?;
+
+    session.flash(
+        "status",
+        format!("Token `{name}` dibuat. Simpan JAGA_INGEST_SECRET ini (hanya tampil sekali): {raw_secret}"),
+    );
+    Ok(Redirect::back())
+}
+
+pub async fn revoke_ingest_token(
+    Authenticated(user): Authenticated<User>,
+    Params((server_id, token_id)): Params<(i64, i64)>,
+    session: Session,
+    req: Request,
+) -> laravel::Result<Redirect> {
+    let server = Server::find(server_id).await?.or_abort(404)?;
+    user.authorize(ServerPolicy::update, &server).await?;
+
+    let mut token = IngestToken::find(token_id).await?.or_abort(404)?;
+    if token.server_id != server.id {
+        return Err(laravel::abort(404));
+    }
+
+    let token_name = token.name.clone();
+    update!(token {
+        revoked_at: Some(laravel::now()),
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "ingest_token.revoked",
+        "ingest_token",
+        Some(token_id.to_string()),
+        Some(serde_json::json!({ "server_id": server.id, "name": token_name })),
+        Some(req.ip().to_string()),
+    )
+    .await?;
+
+    session.flash("status", format!("Token `{token_name}` berhasil dicabut."));
+    Ok(Redirect::back())
 }
 
 pub async fn store(

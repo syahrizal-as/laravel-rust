@@ -7,6 +7,7 @@ pub mod audit_logs;
 pub mod auth;
 pub mod dashboard;
 pub mod health;
+pub mod ingest;
 pub mod reports;
 pub mod security_scanner;
 pub mod server_endpoints;

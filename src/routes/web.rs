@@ -35,6 +35,11 @@ pub fn routes(route: &mut Router) {
         route.delete("/servers/{server}/endpoints/{endpoint}", server_endpoints::destroy);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/probe", server_probes::store);
+        route.post("/servers/{server}/ingest-tokens", servers::store_ingest_token);
+        route.delete(
+            "/servers/{server}/ingest-tokens/{ingest_token}",
+            servers::revoke_ingest_token,
+        );
 
         route.get("/alerts", alerts::index);
         route.get("/alerts/{alert}", alerts::show);

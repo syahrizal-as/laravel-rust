@@ -58,10 +58,19 @@ interface DomainCardSummary {
     status4xx: number;
     status5xx: number;
     loginPaths: Array<{ path: string; total: number; ok: number; failed: number }>;
+    topPaths?: Array<{ path: string; count: number; status_4xx: number; status_5xx: number }>;
     topErrors: Array<{ message: string; count: number }>;
     parseErrors: number;
     collectedAt: string;
     sparkline24h: number[];
+}
+
+interface IngestTokenSummary {
+    id: number;
+    name: string;
+    lastUsedAt: string | null;
+    revokedAt: string | null;
+    createdAt: string;
 }
 
 interface ServerShowProps {
@@ -72,6 +81,7 @@ interface ServerShowProps {
     latestSshProbe: ProbeResultItem | null;
     openAlerts?: AlertItem[];
     domainSummaries?: DomainCardSummary[];
+    ingestTokens?: IngestTokenSummary[];
     sshPort?: number;
     ipGeo?: IpGeoMap;
     canManage: boolean;
@@ -119,12 +129,15 @@ export default function ServerShow({
     latestSshProbe,
     openAlerts = [],
     domainSummaries = [],
+    ingestTokens = [],
     sshPort = 22,
     ipGeo = {},
     canManage,
     canManageMaintenance,
 }: ServerShowProps) {
     const [tab, setTab] = useState<TabKey>('overview');
+    const [tokenName, setTokenName] = useState('');
+    const [creatingToken, setCreatingToken] = useState(false);
     const [probing, setProbing] = useState(false);
 
     const endpointForm = useForm({
@@ -1384,6 +1397,29 @@ export default function ServerShow({
                                                 </div>
                                             )}
 
+                                            {d.topPaths && d.topPaths.length > 0 && (
+                                                <div className="mt-3 space-y-1 border-t border-slate-200 pt-3 dark:border-slate-800">
+                                                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                                        Top Accessed Paths:
+                                                    </div>
+                                                    {d.topPaths.map((tp, idx) => (
+                                                        <div
+                                                            key={idx}
+                                                            className="flex items-center justify-between gap-2 text-xs"
+                                                        >
+                                                            <span className="truncate font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                                                                {tp.path}
+                                                            </span>
+                                                            <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                                                                {tp.count}×
+                                                                {tp.status_4xx > 0 ? ` · ${tp.status_4xx} 4xx` : ''}
+                                                                {tp.status_5xx > 0 ? ` · ${tp.status_5xx} 5xx` : ''}
+                                                            </span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+
                                             {d.topErrors && d.topErrors.length > 0 && (
                                                 <div className="mt-3 space-y-1 border-t border-slate-200 pt-3 dark:border-slate-800">
                                                     <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -1409,6 +1445,125 @@ export default function ServerShow({
                                 })}
                             </div>
                         )}
+
+                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                        Ingest Tokens (Fase 2 — Event Login &amp; Exception Laravel)
+                                    </h3>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                                        Endpoint: <code className="font-mono">POST /api/ingest/events</code> dengan
+                                        header <code className="font-mono">X-Jaga-Server: {server.id}</code>,{' '}
+                                        <code className="font-mono">X-Jaga-Timestamp</code>, dan{' '}
+                                        <code className="font-mono">
+                                            X-Jaga-Signature: HMAC_SHA256(sha256(secret), timestamp + &quot;.&quot; +
+                                            body)
+                                        </code>
+                                        .
+                                    </p>
+                                </div>
+                            </div>
+
+                            {canManage && (
+                                <form
+                                    onSubmit={(e) => {
+                                        e.preventDefault();
+                                        if (!tokenName.trim() || creatingToken) return;
+                                        setCreatingToken(true);
+                                        router.post(
+                                            `/servers/${server.id}/ingest-tokens`,
+                                            { name: tokenName.trim() },
+                                            {
+                                                preserveScroll: true,
+                                                onSuccess: () => setTokenName(''),
+                                                onFinish: () => setCreatingToken(false),
+                                            },
+                                        );
+                                    }}
+                                    className="mt-4 flex flex-wrap gap-2"
+                                >
+                                    <input
+                                        type="text"
+                                        value={tokenName}
+                                        onChange={(e) => setTokenName(e.target.value)}
+                                        placeholder="Nama app/token (mis. aqiqahpro-prod)"
+                                        className="min-w-[240px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                    />
+                                    <button
+                                        type="submit"
+                                        disabled={creatingToken || !tokenName.trim()}
+                                        className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                                    >
+                                        {creatingToken ? 'Membuat...' : '+ Buat Token Ingest'}
+                                    </button>
+                                </form>
+                            )}
+
+                            <div className="mt-4 overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                    <thead>
+                                        <tr className="border-b border-slate-200 uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                            <th className="py-2 pr-3">Nama</th>
+                                            <th className="py-2 pr-3">Status</th>
+                                            <th className="py-2 pr-3">Terakhir Dipakai</th>
+                                            <th className="py-2 pr-3">Dibuat</th>
+                                            <th className="py-2 text-right">Aksi</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                                        {ingestTokens.length === 0 ? (
+                                            <tr>
+                                                <td colSpan={5} className="py-4 text-center text-slate-500">
+                                                    Belum ada ingest token untuk server ini.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            ingestTokens.map((tok) => (
+                                                <tr key={tok.id}>
+                                                    <td className="py-2 pr-3 font-mono font-medium">{tok.name}</td>
+                                                    <td className="py-2 pr-3">
+                                                        <span
+                                                            className={`rounded px-2 py-0.5 text-[11px] ${
+                                                                tok.revokedAt
+                                                                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                                                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                                            }`}
+                                                        >
+                                                            {tok.revokedAt ? 'Revoked' : 'Active'}
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-2 pr-3 font-mono text-slate-500">
+                                                        {tok.lastUsedAt ? formatObservedWib(tok.lastUsedAt) : '-'}
+                                                    </td>
+                                                    <td className="py-2 pr-3 font-mono text-slate-500">
+                                                        {formatObservedWib(tok.createdAt)}
+                                                    </td>
+                                                    <td className="py-2 text-right">
+                                                        {!tok.revokedAt && canManage ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    router.delete(
+                                                                        `/servers/${server.id}/ingest-tokens/${tok.id}`,
+                                                                        { preserveScroll: true },
+                                                                    )
+                                                                }
+                                                                className="text-rose-600 hover:underline dark:text-rose-400"
+                                                            >
+                                                                Revoke
+                                                            </button>
+                                                        ) : (
+                                                            '-'
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            ))
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
                     </div>
                 )}
 

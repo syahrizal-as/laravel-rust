@@ -212,6 +212,7 @@ async fn persist_web_domain_summaries(server_id: i64, metrics: &serde_json::Valu
         let status_4xx = wd.status_4xx;
         let status_5xx = wd.status_5xx;
         let login_paths = serde_json::to_value(&wd.login_paths).unwrap_or_else(|_| serde_json::json!([]));
+        let top_paths = serde_json::to_value(&wd.top_paths).unwrap_or_else(|_| serde_json::json!([]));
         let top_errors = serde_json::to_value(&wd.top_errors).unwrap_or_else(|_| serde_json::json!([]));
         let parse_errors = wd.parse_errors;
 
@@ -219,11 +220,11 @@ async fn persist_web_domain_summaries(server_id: i64, metrics: &serde_json::Valu
             "INSERT INTO domain_log_summaries (
                 server_id, domain, source, window_start, window_seconds,
                 requests, status_2xx, status_3xx, status_4xx, status_5xx,
-                login_paths, top_errors, parse_errors, collected_at
+                login_paths, top_paths, top_errors, parse_errors, collected_at
              ) VALUES (
                 {server_id}, {domain}, {source}, {window_start}, {window_seconds},
                 {requests}, {status_2xx}, {status_3xx}, {status_4xx}, {status_5xx},
-                {login_paths}, {top_errors}, {parse_errors}, {now_ts}
+                {login_paths}, {top_paths}, {top_errors}, {parse_errors}, {now_ts}
              )
              ON CONFLICT (server_id, domain, window_start) DO UPDATE SET
                 source = EXCLUDED.source,
@@ -234,6 +235,7 @@ async fn persist_web_domain_summaries(server_id: i64, metrics: &serde_json::Valu
                 status_4xx = EXCLUDED.status_4xx,
                 status_5xx = EXCLUDED.status_5xx,
                 login_paths = EXCLUDED.login_paths,
+                top_paths = EXCLUDED.top_paths,
                 top_errors = EXCLUDED.top_errors,
                 parse_errors = EXCLUDED.parse_errors,
                 collected_at = EXCLUDED.collected_at"

@@ -15,15 +15,29 @@ interface DomainSummaryRow {
     status_4xx: number;
     status_5xx: number;
     login_paths: Array<{ path: string; total: number; ok: number; failed: number }>;
+    top_paths?: Array<{ path: string; count: number; status_4xx: number; status_5xx: number }>;
     top_errors: Array<{ message: string; count: number }>;
     parse_errors: number;
     collected_at: string;
+}
+
+interface DomainEventRow {
+    id: number;
+    kind: string;
+    occurred_at: string;
+    received_at: string;
+    user_ref: string | null;
+    ip: string | null;
+    path: string | null;
+    message: string | null;
+    severity: string | null;
 }
 
 interface DomainShowProps {
     server: ServerItem;
     domain: string;
     summaries: DomainSummaryRow[];
+    events?: DomainEventRow[];
 }
 
 function formatWib(raw: string | null | undefined): string {
@@ -41,8 +55,9 @@ function formatWib(raw: string | null | undefined): string {
     })} WIB`;
 }
 
-export default function DomainShow({ server, domain, summaries }: DomainShowProps) {
+export default function DomainShow({ server, domain, summaries, events = [] }: DomainShowProps) {
     const pagination = usePagination(summaries, 15);
+    const eventsPagination = usePagination(events, 15);
     const latest = summaries[0];
 
     return (
@@ -126,13 +141,14 @@ export default function DomainShow({ server, domain, summaries }: DomainShowProp
                                     <th className="px-4 py-3">4xx</th>
                                     <th className="px-4 py-3">5xx</th>
                                     <th className="px-4 py-3">Login Paths</th>
+                                    <th className="px-4 py-3">Top Paths</th>
                                     <th className="px-4 py-3">Top Errors</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
                                 {pagination.paginatedItems.length === 0 ? (
                                     <tr>
-                                        <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                        <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
                                             Belum ada data 24 jam terakhir untuk domain ini.
                                         </td>
                                     </tr>
@@ -160,6 +176,13 @@ export default function DomainShow({ server, domain, summaries }: DomainShowProp
                                                           .map((lp) => `${lp.path} (${lp.ok}ok/${lp.failed}fail)`)
                                                           .join(', ')}
                                             </td>
+                                            <td className="max-w-xs truncate px-4 py-2.5 font-mono text-slate-700 dark:text-slate-300">
+                                                {(row.top_paths ?? []).length === 0
+                                                    ? '-'
+                                                    : (row.top_paths ?? [])
+                                                          .map((tp) => `${tp.path} (${tp.count}x)`)
+                                                          .join(', ')}
+                                            </td>
                                             <td className="max-w-xs truncate px-4 py-2.5 font-mono text-rose-600 dark:text-rose-300">
                                                 {(row.top_errors ?? []).length === 0
                                                     ? '-'
@@ -179,6 +202,59 @@ export default function DomainShow({ server, domain, summaries }: DomainShowProp
                         pageSize={pagination.pageSize}
                         onPageChange={pagination.setPage}
                         onPageSizeChange={pagination.setPageSize}
+                    />
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                    <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                            Application Events (Login &amp; Exception — Fase 2)
+                        </h3>
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                            <thead>
+                                <tr className="border-b border-slate-200 uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                    <th className="px-4 py-3">Waktu (WIB)</th>
+                                    <th className="px-4 py-3">Kind</th>
+                                    <th className="px-4 py-3">User Ref</th>
+                                    <th className="px-4 py-3">IP</th>
+                                    <th className="px-4 py-3">Path</th>
+                                    <th className="px-4 py-3">Message</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                                {eventsPagination.paginatedItems.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                                            Belum ada event aplikasi (HMAC ingest) untuk domain ini.
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    eventsPagination.paginatedItems.map((ev) => (
+                                        <tr key={ev.id}>
+                                            <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-500">
+                                                {formatWib(ev.occurred_at)}
+                                            </td>
+                                            <td className="px-4 py-2.5 font-mono font-semibold">{ev.kind}</td>
+                                            <td className="px-4 py-2.5 font-mono">{ev.user_ref ?? '-'}</td>
+                                            <td className="px-4 py-2.5 font-mono">{ev.ip ?? '-'}</td>
+                                            <td className="px-4 py-2.5 font-mono">{ev.path ?? '-'}</td>
+                                            <td className="max-w-sm truncate px-4 py-2.5 font-mono text-rose-600 dark:text-rose-300">
+                                                {ev.message ?? '-'}
+                                            </td>
+                                        </tr>
+                                    ))
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                    <TablePagination
+                        total={events.length}
+                        page={eventsPagination.page}
+                        pageSize={eventsPagination.pageSize}
+                        onPageChange={eventsPagination.setPage}
+                        onPageSizeChange={eventsPagination.setPageSize}
                     />
                 </div>
             </div>

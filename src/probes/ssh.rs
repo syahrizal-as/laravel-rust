@@ -140,6 +140,17 @@ pub struct DomainTopError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainTopPath {
+    pub path: String,
+    #[serde(default)]
+    pub count: i32,
+    #[serde(default)]
+    pub status_4xx: i32,
+    #[serde(default)]
+    pub status_5xx: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebDomainSnapshot {
     pub domain: String,
     pub source: String,
@@ -157,6 +168,8 @@ pub struct WebDomainSnapshot {
     pub status_5xx: i32,
     #[serde(default)]
     pub login_paths: Vec<LoginPathStat>,
+    #[serde(default)]
+    pub top_paths: Vec<DomainTopPath>,
     #[serde(default)]
     pub top_errors: Vec<DomainTopError>,
     #[serde(default)]
@@ -325,6 +338,13 @@ pub fn parse_collector_output(raw_stdout: &str, duration_ms: i32) -> ProbeOutcom
         for lp in &mut wd.login_paths {
             let clean_path = lp.path.split('?').next().unwrap_or(&lp.path);
             lp.path = sanitize_probe_text(clean_path, 255, 1);
+        }
+        if wd.top_paths.len() > 5 {
+            wd.top_paths.truncate(5);
+        }
+        for tp in &mut wd.top_paths {
+            let clean_path = tp.path.split('?').next().unwrap_or(&tp.path);
+            tp.path = sanitize_probe_text(clean_path, 255, 1);
         }
         if wd.top_errors.len() > 3 {
             wd.top_errors.truncate(3);

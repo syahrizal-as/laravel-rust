@@ -13,3 +13,21 @@ async fn logs_prune_command(console: &mut Console) -> laravel::Result<()> {
     console.info("Pruned domain_log_summaries older than 30 days.");
     Ok(())
 }
+
+/// Prune domain_events per retention policy (30d login_success, 90d login_failed/exception).
+#[command("events:prune")]
+async fn events_prune_command(console: &mut Console) -> laravel::Result<()> {
+    let cutoff_30d: laravel::time::Timestamp = (laravel::now() - SignedDuration::from_hours(24 * 30)).into();
+    let cutoff_90d: laravel::time::Timestamp = (laravel::now() - SignedDuration::from_hours(24 * 90)).into();
+
+    db::query!("DELETE FROM domain_events WHERE kind = 'login_success' AND received_at < {cutoff_30d}")
+        .delete()
+        .await?;
+
+    db::query!("DELETE FROM domain_events WHERE kind <> 'login_success' AND received_at < {cutoff_90d}")
+        .delete()
+        .await?;
+
+    console.info("Pruned domain_events (30d login_success, 90d login_failed/exception).");
+    Ok(())
+}

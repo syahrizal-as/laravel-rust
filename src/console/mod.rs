@@ -18,4 +18,5 @@ fn schedule(schedule: &mut Schedule) {
     schedule.command("access:expire").every_minute().without_overlapping();
 
     schedule.command("logs:prune").hourly().without_overlapping();
+    schedule.command("events:prune").hourly().without_overlapping();
 }
