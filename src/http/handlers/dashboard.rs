@@ -1,11 +1,31 @@
+use std::collections::HashMap;
+
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::time::SignedDuration;
 use serde::Serialize;
 
 use crate::geoip;
-use crate::models::{Alert, ProbeResult, RbacPolicy, Server, User};
+use crate::models::{Alert, DomainLogSummary, ProbeResult, RbacPolicy, Server, User};
 use crate::probes::ssh::{DbProcessSnapshot, ProcessSnapshot, SshAttackerIp};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DashboardDomainItem {
+    server_id: i64,
+    server_label: String,
+    domain: String,
+    source: String,
+    requests: i32,
+    status_4xx: i32,
+    status_5xx: i32,
+    login_ok: i32,
+    login_failed: i32,
+    parse_errors: i32,
+    top_error: Option<String>,
+    collected_at: laravel::time::Timestamp,
+}
 
 #[derive(Serialize)]
 struct FleetServerCard {
@@ -224,6 +244,66 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
     }
     let ip_geo = geoip::resolve_many(all_ips).await;
 
+    let server_label_map: HashMap<i64, String> = fleet_cards.iter().map(|s| (s.id, s.label.clone())).collect();
+    let cutoff_24h: laravel::time::Timestamp = (laravel::now() - SignedDuration::from_hours(24)).into();
+    let domain_rows = DomainLogSummary::query()
+        .filter(DomainLogSummary::collected_at.ge(cutoff_24h))
+        .order_by(DomainLogSummary::collected_at.desc())
+        .limit(500)
+        .get()
+        .await?;
+
+    let mut seen_domains: HashMap<(i64, String), DashboardDomainItem> = HashMap::new();
+    for row in domain_rows {
+        let key = (row.server_id, row.domain.clone());
+        if seen_domains.contains_key(&key) {
+            continue;
+        }
+        let Some(server_label) = server_label_map.get(&row.server_id).cloned() else {
+            continue;
+        };
+        let (mut login_ok, mut login_failed) = (0i32, 0i32);
+        if let Some(arr) = row.login_paths.as_array() {
+            for item in arr {
+                login_ok += item.get("ok").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                login_failed += item.get("failed").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            }
+        }
+        let top_error = row
+            .top_errors
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|e| e.get("message"))
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+
+        seen_domains.insert(
+            key,
+            DashboardDomainItem {
+                server_id: row.server_id,
+                server_label,
+                domain: row.domain,
+                source: row.source,
+                requests: row.requests,
+                status_4xx: row.status_4xx,
+                status_5xx: row.status_5xx,
+                login_ok,
+                login_failed,
+                parse_errors: row.parse_errors,
+                top_error,
+                collected_at: row.collected_at,
+            },
+        );
+    }
+
+    let mut domain_summaries: Vec<DashboardDomainItem> = seen_domains.into_values().collect();
+    domain_summaries.sort_by(|a, b| {
+        b.status_5xx
+            .cmp(&a.status_5xx)
+            .then_with(|| b.requests.cmp(&a.requests))
+            .then_with(|| a.domain.cmp(&b.domain))
+    });
+
     Ok(inertia::render(
         "Dashboard",
         props! {
@@ -239,6 +319,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             criticalAlerts => critical_alerts,
             recentRecoveries => recent_recoveries,
             telemetryHistory => telemetry_history,
+            domainSummaries => domain_summaries,
             ipGeo => ip_geo,
         },
     ))

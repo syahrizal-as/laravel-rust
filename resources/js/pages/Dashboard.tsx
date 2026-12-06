@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
 import { IpGeoBadge, type IpGeoMap } from '../components/IpGeoBadge';
+import TablePagination, { usePagination } from '../components/TablePagination';
 import { AreaTrendChart, GaugeRing, LiveRefreshBar } from '../components/TelemetryCharts';
 import AppLayout from '../layouts/AppLayout';
 import type { AlertItem } from '../types';
@@ -55,12 +56,28 @@ interface TelemetryPoint {
     duration_ms: number;
 }
 
+interface DashboardDomainItem {
+    serverId: number;
+    serverLabel: string;
+    domain: string;
+    source: string;
+    requests: number;
+    status4xx: number;
+    status5xx: number;
+    loginOk: number;
+    loginFailed: number;
+    parseErrors: number;
+    topError: string | null;
+    collectedAt: string;
+}
+
 interface DashboardProps {
     fleetSummary: FleetSummary;
     servers: FleetServerCard[];
     criticalAlerts: AlertItem[];
     recentRecoveries: AlertItem[];
     telemetryHistory?: TelemetryPoint[];
+    domainSummaries?: DashboardDomainItem[];
     ipGeo?: IpGeoMap;
 }
 
@@ -94,8 +111,10 @@ export default function Dashboard({
     criticalAlerts,
     recentRecoveries,
     telemetryHistory = [],
+    domainSummaries = [],
     ipGeo = {},
 }: DashboardProps) {
+    const domainsPagination = usePagination(domainSummaries, 10);
     const cpuPoints = telemetryHistory.filter((p) => p.cpu_load_1m !== null);
     const cpuSeries = cpuPoints.map((p) => p.cpu_load_1m!);
     const cpuLabels = cpuPoints.map((p) => p.observed_at);
@@ -233,6 +252,100 @@ export default function Dashboard({
                         </div>
                         <div className="mt-1 text-[11px] text-slate-400">Deduplicated incidents</div>
                     </div>
+                </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                Web Domains (Ringkasan Log)
+                            </h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Ringkasan request, 4xx/5xx, login hits, dan error terbaru per domain (24 jam terakhir)
+                            </p>
+                        </div>
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                            {domainSummaries.length} domain(s)
+                        </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                            <thead>
+                                <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                    <th className="px-5 py-3">Domain</th>
+                                    <th className="px-4 py-3">Server</th>
+                                    <th className="px-4 py-3">Req</th>
+                                    <th className="px-4 py-3">4xx</th>
+                                    <th className="px-4 py-3">5xx</th>
+                                    <th className="px-4 py-3">Login OK/Fail</th>
+                                    <th className="px-4 py-3">Top Error</th>
+                                    <th className="px-4 py-3 text-right">Updated</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                                {domainsPagination.paginatedItems.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={8} className="px-5 py-6 text-center text-slate-500">
+                                            Belum ada ringkasan log domain (`web_domains`).
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    domainsPagination.paginatedItems.map((d) => (
+                                        <tr
+                                            key={`${d.serverId}-${d.domain}`}
+                                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                        >
+                                            <td className="px-5 py-3 font-mono font-semibold text-slate-900 dark:text-white">
+                                                <Link
+                                                    href={`/servers/${d.serverId}/domains/${encodeURIComponent(d.domain)}`}
+                                                    className="text-sky-600 hover:underline dark:text-sky-300"
+                                                >
+                                                    {d.domain}
+                                                </Link>
+                                                {d.parseErrors > 0 && (
+                                                    <span className="ml-2 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                                                        incomplete
+                                                    </span>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
+                                                {d.serverLabel}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono">{d.requests}</td>
+                                            <td className="px-4 py-3 font-mono text-amber-600 dark:text-amber-300">
+                                                {d.status4xx}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono font-semibold text-rose-600 dark:text-rose-400">
+                                                {d.status5xx}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono">
+                                                <span className="text-emerald-600 dark:text-emerald-300">
+                                                    {d.loginOk}
+                                                </span>
+                                                /
+                                                <span className="text-rose-600 dark:text-rose-400">
+                                                    {d.loginFailed}
+                                                </span>
+                                            </td>
+                                            <td className="max-w-xs truncate px-4 py-3 font-mono text-[11px] text-rose-600 dark:text-rose-300">
+                                                {d.topError ?? '-'}
+                                            </td>
+                                            <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-slate-500">
+                                                {formatObservedWib(d.collectedAt)}
+                                            </td>
+                                        </tr>
+                                    ))
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                    <TablePagination
+                        total={domainSummaries.length}
+                        page={domainsPagination.page}
+                        pageSize={domainsPagination.pageSize}
+                        onPageChange={domainsPagination.setPage}
+                        onPageSizeChange={domainsPagination.setPageSize}
+                    />
                 </section>
 
                 <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
@@ -478,6 +591,100 @@ export default function Dashboard({
                             </tbody>
                         </table>
                     </div>
+                </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                Web Domains (Ringkasan Log)
+                            </h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Ringkasan request, 4xx/5xx, login hits, dan error terbaru per domain (24 jam terakhir)
+                            </p>
+                        </div>
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                            {domainSummaries.length} domain(s)
+                        </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                            <thead>
+                                <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                    <th className="px-5 py-3">Domain</th>
+                                    <th className="px-4 py-3">Server</th>
+                                    <th className="px-4 py-3">Req</th>
+                                    <th className="px-4 py-3">4xx</th>
+                                    <th className="px-4 py-3">5xx</th>
+                                    <th className="px-4 py-3">Login OK/Fail</th>
+                                    <th className="px-4 py-3">Top Error</th>
+                                    <th className="px-4 py-3 text-right">Updated</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                                {domainsPagination.paginatedItems.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={8} className="px-5 py-6 text-center text-slate-500">
+                                            Belum ada ringkasan log domain (`web_domains`).
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    domainsPagination.paginatedItems.map((d) => (
+                                        <tr
+                                            key={`${d.serverId}-${d.domain}`}
+                                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                        >
+                                            <td className="px-5 py-3 font-mono font-semibold text-slate-900 dark:text-white">
+                                                <Link
+                                                    href={`/servers/${d.serverId}/domains/${encodeURIComponent(d.domain)}`}
+                                                    className="text-sky-600 hover:underline dark:text-sky-300"
+                                                >
+                                                    {d.domain}
+                                                </Link>
+                                                {d.parseErrors > 0 && (
+                                                    <span className="ml-2 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                                                        incomplete
+                                                    </span>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
+                                                {d.serverLabel}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono">{d.requests}</td>
+                                            <td className="px-4 py-3 font-mono text-amber-600 dark:text-amber-300">
+                                                {d.status4xx}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono font-semibold text-rose-600 dark:text-rose-400">
+                                                {d.status5xx}
+                                            </td>
+                                            <td className="px-4 py-3 font-mono">
+                                                <span className="text-emerald-600 dark:text-emerald-300">
+                                                    {d.loginOk}
+                                                </span>
+                                                /
+                                                <span className="text-rose-600 dark:text-rose-400">
+                                                    {d.loginFailed}
+                                                </span>
+                                            </td>
+                                            <td className="max-w-xs truncate px-4 py-3 font-mono text-[11px] text-rose-600 dark:text-rose-300">
+                                                {d.topError ?? '-'}
+                                            </td>
+                                            <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-slate-500">
+                                                {formatObservedWib(d.collectedAt)}
+                                            </td>
+                                        </tr>
+                                    ))
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                    <TablePagination
+                        total={domainSummaries.length}
+                        page={domainsPagination.page}
+                        pageSize={domainsPagination.pageSize}
+                        onPageChange={domainsPagination.setPage}
+                        onPageSizeChange={domainsPagination.setPageSize}
+                    />
                 </section>
 
                 <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
