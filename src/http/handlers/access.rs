@@ -21,7 +21,7 @@ use crate::notifications;
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn generate_nonce() -> String {
-    let mut buf = [0u8; 32];
+    let mut buf = [0u8; 16];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom")
         && f.read_exact(&mut buf).is_ok()
     {
@@ -29,10 +29,10 @@ fn generate_nonce() -> String {
     }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
+        .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
     let seq = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{nanos:032x}{seq:032x}")
+    format!("{nanos:016x}{seq:016x}")
 }
 
 #[derive(Serialize)]
