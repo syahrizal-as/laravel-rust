@@ -206,3 +206,128 @@ pub async fn send_test_message(text: &str) -> Result<(), String> {
     let (bot_token, chat_id) = resolve_telegram_config().await;
     send_telegram_with_config(&bot_token, &chat_id, text).await
 }
+
+pub async fn telegram_owner_ids() -> Vec<i64> {
+    get_setting("telegram_owner_ids")
+        .await
+        .unwrap_or_default()
+        .split([',', ' '])
+        .filter_map(|part| part.trim().parse::<i64>().ok())
+        .collect()
+}
+
+pub async fn send_approval_prompt(text: &str, request_id: i64, nonce: &str) -> Result<i64, String> {
+    let (bot_token, chat_id) = resolve_telegram_config().await;
+    if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
+        return Err("TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum diisi.".to_owned());
+    }
+
+    let url = format!("https://api.telegram.org/bot{bot_token}/sendMessage");
+    let response = client::post(&url)
+        .json(json!({
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": true,
+            "reply_markup": {
+                "inline_keyboard": [[
+                    { "text": "✅ Approve", "callback_data": format!("{request_id}:{nonce}:approve") },
+                    { "text": "❌ Reject", "callback_data": format!("{request_id}:{nonce}:reject") }
+                ]]
+            }
+        }))
+        .timeout(10.seconds())
+        .await
+        .map_err(|e| format!("Gagal menghubungi Telegram API: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let body = response.text();
+        return Err(format!("Telegram API mengembalikan HTTP {status}: {body}"));
+    }
+
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|e| format!("Gagal parse respons Telegram sendMessage: {e}"))?;
+    body.get("result")
+        .and_then(|r| r.get("message_id"))
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "Telegram sendMessage tidak mengembalikan result.message_id".to_owned())
+}
+
+pub async fn answer_callback_query(
+    bot_token: &str,
+    callback_query_id: &str,
+    text: &str,
+    show_alert: bool,
+) -> Result<(), String> {
+    let url = format!("https://api.telegram.org/bot{bot_token}/answerCallbackQuery");
+    let response = client::post(&url)
+        .json(json!({
+            "callback_query_id": callback_query_id,
+            "text": text,
+            "show_alert": show_alert,
+        }))
+        .timeout(10.seconds())
+        .await
+        .map_err(|e| format!("answerCallbackQuery error: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("answerCallbackQuery HTTP {}", response.status().as_u16()));
+    }
+    Ok(())
+}
+
+pub async fn edit_telegram_message(
+    bot_token: &str,
+    chat_id: &str,
+    message_id: i64,
+    text: &str,
+) -> Result<(), String> {
+    let url = format!("https://api.telegram.org/bot{bot_token}/editMessageText");
+    let response = client::post(&url)
+        .json(json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+            "disable_web_page_preview": true,
+            "reply_markup": { "inline_keyboard": [] }
+        }))
+        .timeout(10.seconds())
+        .await
+        .map_err(|e| format!("editMessageText error: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("editMessageText HTTP {}", response.status().as_u16()));
+    }
+    Ok(())
+}
+
+pub async fn fetch_telegram_updates(
+    bot_token: &str,
+    offset: i64,
+    timeout_secs: u64,
+) -> Result<Vec<serde_json::Value>, String> {
+    let url = format!("https://api.telegram.org/bot{bot_token}/getUpdates");
+    let response = client::post(&url)
+        .json(json!({
+            "offset": offset,
+            "timeout": timeout_secs,
+            "allowed_updates": ["callback_query"],
+        }))
+        .timeout(std::time::Duration::from_secs(timeout_secs + 10))
+        .await
+        .map_err(|e| format!("getUpdates error: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("getUpdates HTTP {}", response.status().as_u16()));
+    }
+
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|e| format!("getUpdates JSON parse error: {e}"))?;
+    Ok(body
+        .get("result")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default())
+}

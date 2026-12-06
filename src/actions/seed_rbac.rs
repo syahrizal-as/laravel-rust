@@ -28,6 +28,7 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("audit_logs.view", "View append-only audit trail"),
     ("users.manage", "Manage users and role assignments"),
     ("roles.manage", "Manage roles, permissions, and dynamic menus"),
+    ("access.manage", "Manage self-service trusted IP and fail2ban unban"),
 ];
 
 const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
@@ -45,6 +46,7 @@ const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
             "audit_logs.view",
             "users.manage",
             "roles.manage",
+            "access.manage",
         ],
     ),
     (
@@ -56,6 +58,7 @@ const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
             "alerts.view",
             "alerts.acknowledge",
             "reports.view",
+            "access.manage",
         ],
     ),
     (
@@ -121,6 +124,14 @@ const MENUS: &[(&str, &str, &str, &str, Option<&str>, i32)] = &[
         "key-round",
         Some("roles.manage"),
         60,
+    ),
+    (
+        "My Access",
+        "access.index",
+        "/access",
+        "shield-check",
+        Some("access.manage"),
+        55,
     ),
 ];
 
