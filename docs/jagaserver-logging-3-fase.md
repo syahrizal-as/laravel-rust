@@ -267,8 +267,9 @@ Aturan:
 - `occurred_at` klien divalidasi dalam rentang `[now - 24 jam, now + 5 menit]`; jika kosong/invalid/di luar rentang, fallback ke `now`.
 - Signature salah → 401; server tidak terdaftar / domain bukan milik server → 403; rate limit (IP & 120 event/menit/server) → 429; payload > 8 KB → 413.
 - Token harus aktif (`revoked_at IS NULL`) dan memiliki scope `events`.
+- Domain harus terdaftar di `servers.public_domains` atau sudah memiliki baris di `domain_log_summaries` (jalankan Fase 1 atau isi `public_domains` terlebih dahulu sebelum mengaktifkan producer Fase 2, jika tidak akan ditolak `403`).
 - Simpan `user_ref` (disarankan user ID; email di-hash dengan salt server-side).
-- Idempotency: `event_hash = sha256(server_id|domain|kind|X-Jaga-Timestamp|user_ref|ip|message)` unik; replay persis mengembalikan `200 {"ok":true,"deduplicated":true}`, event baru `201 {"ok":true,"id":N}`.
+- Idempotency: `event_hash = sha256(server_id|domain|kind|X-Jaga-Timestamp|user_ref|ip|message)` unik (`event_hash` tidak memuat `occurred_at`/`path`/`severity`, sehingga dua event identik dalam detik Unix yang sama digabung menjadi satu baris); replay persis mengembalikan `200 {"ok":true,"deduplicated":true}`, event baru `201 {"ok":true,"id":N}`.
 
 > **Catatan Cloudflare WAF (Produksi):**
 > Hostname produksi (`server.izaldev.my.id`) berada di belakang Cloudflare proxy sehingga klien non-browser default (mis. `Python-urllib` atau Guzzle tanpa User-Agent) berisiko terkena blokir **403 error 1010** (Bot/Browser Integrity Check).

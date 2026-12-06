@@ -126,7 +126,9 @@ fn parse_and_clamp_occurred_at(raw: Option<&str>, now: laravel::time::Timestamp)
 }
 
 fn extract_client_ip(headers: &HeaderMap) -> String {
-    for name in ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"] {
+    // Prioritize proxy-set headers (Caddy/Nginx X-Real-IP, then X-Forwarded-For)
+    // rather than client-spoofable CF-Connecting-IP when origin is hit directly.
+    for name in ["x-real-ip", "x-forwarded-for"] {
         if let Some(val) = headers.get(name).and_then(|v| v.to_str().ok()) {
             let first = val.split(',').next().unwrap_or("").trim();
             if let Ok(ip) = IpAddr::from_str(first) {

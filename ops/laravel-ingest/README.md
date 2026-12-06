@@ -12,7 +12,11 @@ JAGA_INGEST_SECRET=
 JAGA_INGEST_QUEUE=default
 ```
 
-> Aktifkan `JAGA_INGEST_ENABLED=true` hanya setelah rule Cloudflare WAF untuk IP server aplikasi aktif.
+> **Checklist sebelum mengaktifkan (`JAGA_INGEST_ENABLED=true`):**
+> 1. Rule Cloudflare WAF untuk IP server aplikasi sudah aktif.
+> 2. `QUEUE_CONNECTION` **bukan `sync`** (gunakan `redis` / `database` dengan queue worker berjalan). Jika `sync`, timeout & retry (`3s` + `200ms/800ms`) dapat menahan request login hingga ~9 detik saat endpoint down.
+> 3. Domain aplikasi sudah terdaftar di `servers.public_domains` atau sudah memiliki data Fase 1 (`domain_log_summaries`) di JagaServer, jika belum akan ditolak `403`.
+> 4. Hook `withExceptions` di bawah **wajib** dipasang di tiap aplikasi Laravel agar event `exception` ikut terkirim (service provider hanya mendaftarkan listener `Login` & `Failed`).
 
 ## Integrasi Exception Handler (`bootstrap/app.php` Laravel 11/12)
 
