@@ -8,6 +8,7 @@ use laravel::validation::{ValidRequest, invalid};
 use serde::Serialize;
 
 use crate::actions::{dispatch_monitoring_run, seed_rbac};
+use crate::http::handlers::access::load_access_page_data;
 use crate::models::{AuditLog, Menu, MonitoringRun, Permission, RbacPolicy, Role, Server, User};
 use crate::notifications;
 
@@ -107,10 +108,13 @@ pub struct ToggleRolePermissionInput {
     pub enabled: bool,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
 
     seed_rbac().await?;
+
+    let is_owner = user.has_role("owner").await?;
+    let access_data = load_access_page_data(&user, &request, is_owner).await?;
 
     let roles = Role::query().order_by(Role::id.asc()).get().await?;
     let permissions = Permission::query().order_by(Permission::name.asc()).get().await?;
@@ -197,6 +201,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             telegramStatus => telegram_status,
             schedules,
             recentRuns => recent_runs,
+            accessData => access_data,
         },
     ))
 }

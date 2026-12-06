@@ -36,7 +36,7 @@ fn generate_nonce() -> String {
 }
 
 #[derive(Serialize)]
-struct AccessServerItem {
+pub struct AccessServerItem {
     id: i64,
     label: String,
     hostname: String,
@@ -46,7 +46,7 @@ struct AccessServerItem {
 }
 
 #[derive(Serialize)]
-struct AccessRuleItem {
+pub struct AccessRuleItem {
     id: i64,
     server_id: i64,
     server_label: String,
@@ -66,7 +66,7 @@ struct AccessRuleItem {
 }
 
 #[derive(Serialize)]
-struct AccessEventItem {
+pub struct AccessEventItem {
     id: i64,
     rule_id: Option<i64>,
     server_id: i64,
@@ -82,7 +82,7 @@ struct AccessEventItem {
 }
 
 #[derive(Serialize)]
-struct ChangeRequestItem {
+pub struct ChangeRequestItem {
     id: i64,
     kind: String,
     server_id: i64,
@@ -97,12 +97,26 @@ struct ChangeRequestItem {
 }
 
 #[derive(Serialize)]
-struct BannedServerIps {
+pub struct BannedServerIps {
     server_id: i64,
     server_label: String,
     hostname: String,
     observed_at: Option<Timestamp>,
     banned_ips: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessPageData {
+    pub servers: Vec<AccessServerItem>,
+    pub rules: Vec<AccessRuleItem>,
+    pub events: Vec<AccessEventItem>,
+    pub change_requests: Vec<ChangeRequestItem>,
+    pub banned_by_server: Vec<BannedServerIps>,
+    pub detected_ip: crate::access::DetectedClientIp,
+    pub locked: bool,
+    pub is_owner: bool,
+    pub current_user_id: i64,
 }
 
 #[laravel::input]
@@ -165,9 +179,8 @@ fn spawn_telegram(msg: String) {
     });
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
-    let is_owner = ensure_owner_or_operator(&user).await?;
-    let detected = detect_client_ip(&request);
+pub async fn load_access_page_data(user: &User, request: &Request, is_owner: bool) -> laravel::Result<AccessPageData> {
+    let detected = detect_client_ip(request);
     let locked = is_access_locked().await;
 
     let servers = Server::query()
@@ -339,18 +352,35 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
         })
         .collect();
 
+    Ok(AccessPageData {
+        servers: server_items,
+        rules: rule_items,
+        events: event_items,
+        change_requests: change_request_items,
+        banned_by_server,
+        detected_ip: detected,
+        locked,
+        is_owner,
+        current_user_id: user.id,
+    })
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
+    let is_owner = ensure_owner_or_operator(&user).await?;
+    let data = load_access_page_data(&user, &request, is_owner).await?;
+
     Ok(inertia::render(
         "Access/Index",
         props! {
-            servers => server_items,
-            rules => rule_items,
-            events => event_items,
-            changeRequests => change_request_items,
-            bannedByServer => banned_by_server,
-            detectedIp => detected,
-            locked => locked,
-            isOwner => is_owner,
-            currentUserId => user.id,
+            servers => data.servers,
+            rules => data.rules,
+            events => data.events,
+            changeRequests => data.change_requests,
+            bannedByServer => data.banned_by_server,
+            detectedIp => data.detected_ip,
+            locked => data.locked,
+            isOwner => data.is_owner,
+            currentUserId => data.current_user_id,
             menus => Menu::for_user(&user).await?,
         },
     ))

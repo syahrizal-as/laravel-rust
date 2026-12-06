@@ -125,14 +125,6 @@ const MENUS: &[(&str, &str, &str, &str, Option<&str>, i32)] = &[
         Some("roles.manage"),
         60,
     ),
-    (
-        "My Access",
-        "access.index",
-        "/access",
-        "shield-check",
-        Some("access.manage"),
-        55,
-    ),
 ];
 
 pub async fn seed_rbac() -> laravel::Result<()> {
@@ -168,6 +160,10 @@ pub async fn seed_rbac() -> laravel::Result<()> {
             }
         }
     }
+
+    db::query!("DELETE FROM menus WHERE route_name = 'access.index'")
+        .delete()
+        .await?;
 
     for (title, route_name, href, icon, permission_name, sort_order) in MENUS {
         let route_name = *route_name;

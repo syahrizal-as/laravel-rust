@@ -136,7 +136,7 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                         {navigation.map((item: NavMenuItem) => {
                             const active =
                                 currentPath === item.href ||
-                                (item.href !== '/dashboard' && currentPath.startsWith(item.href));
+                                (item.href !== '/dashboard' && currentPath.startsWith(`${item.href}/`));
 
                             return (
                                 <Link
