@@ -16,17 +16,26 @@ if [[ "$cmd" != "/usr/local/sbin/sentinel-collector snapshot" && "$cmd" != "/usr
 fi
 
 python3 - <<'PY'
-import glob
+import glob as globmod
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
+from pathlib import Path
+
+# Optional prefix for offline testing (SENTINEL_ROOT=/tmp/fixture). Empty in production.
+ROOT = os.environ.get("SENTINEL_ROOT", "")
 
 
-def run(cmd):
+def rp(path):
+    return f"{ROOT}{path}" if ROOT else path
+
+
+def run(cmd, timeout=5):
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return res.returncode, res.stdout, res.stderr
     except Exception:
         return 1, "", ""
@@ -34,10 +43,12 @@ def run(cmd):
 
 def get_hostname():
     rc, out, _ = run(["hostname", "-f"])
-    if rc == 0 and out.strip():
-        return out.strip()
-    _, out, _ = run(["hostname"])
-    return out.strip() or "unknown"
+    fqdn = out.strip()
+    if rc == 0 and fqdn and not fqdn.startswith("localhost"):
+        return fqdn
+    _, short, _ = run(["hostname"])
+    short = short.strip()
+    return short or fqdn or "unknown"
 
 
 def get_uptime():
@@ -142,54 +153,50 @@ def get_fail2ban():
             "sshd_jail_active": False,
             "currently_banned": 0,
             "total_banned_since_start": 0,
-            "banned_ips": [],
         }
 
     curr_match = re.search(r"Currently banned:\s+(\d+)", out)
     total_match = re.search(r"Total banned:\s+(\d+)", out)
-    banned_match = re.search(r"Banned IP list:\s*(.*)", out)
-    banned_ips = banned_match.group(1).split() if banned_match else []
     return {
         "active": svc_active,
         "sshd_jail_active": True,
         "currently_banned": int(curr_match.group(1)) if curr_match else 0,
         "total_banned_since_start": int(total_match.group(1)) if total_match else 0,
-        "banned_ips": banned_ips,
     }
 
 
 def get_ssh_auth_summary():
+    summary = {"failed_recent": 0, "failed_sources": [], "accepted_sources": []}
     if not shutil.which("sudo"):
-        return None
+        return summary
     rc, out, _ = run(["sudo", "-n", "/usr/local/sbin/sentinel-journal-ssh", "200"])
     if rc != 0:
-        return None
+        return summary
 
     failed_recent = 0
-    failed_sources = {}
+    attempts = {}
     accepted_sources = set()
     for line in out.splitlines():
         if "Failed password" in line or "Invalid user" in line or "authentication failure" in line:
             failed_recent += 1
-            m = re.search(r"from\s+([0-9a-fA-F.:]+)\s+port", line) or re.search(r"rhost=([0-9a-fA-F.:]+)", line)
+            m = re.search(r"\bfrom\s+([0-9a-fA-F.:]+)\s+port\b", line)
+            if not m:
+                m = re.search(r"\brhost=([0-9a-fA-F.:]+)", line)
             if m:
                 ip = m.group(1)
-                failed_sources[ip] = failed_sources.get(ip, 0) + 1
+                attempts[ip] = attempts.get(ip, 0) + 1
         elif "Accepted publickey" in line or "Accepted password" in line:
             m = re.search(r"from\s+([0-9a-fA-F.:]+)\s+port", line)
             if m:
                 accepted_sources.add(m.group(1))
 
-    top_failed = [
+    summary["failed_recent"] = failed_recent
+    summary["failed_sources"] = [
         {"ip": ip, "attempts": count}
-        for ip, count in sorted(failed_sources.items(), key=lambda item: (-item[1], item[0]))[:20]
+        for ip, count in sorted(attempts.items(), key=lambda kv: (-kv[1], kv[0]))[:100]
     ]
-
-    return {
-        "failed_recent": failed_recent,
-        "failed_sources": top_failed,
-        "accepted_sources": sorted(accepted_sources),
-    }
+    summary["accepted_sources"] = sorted(accepted_sources)
+    return summary
 
 
 def get_listeners():
@@ -236,151 +243,239 @@ def get_firewall():
     }
 
 
-def get_domains():
-    domains = {}
+def get_mysql_processlist():
+    """Read-only MySQL process list via the root-owned wrapper."""
+    if not shutil.which("sudo"):
+        return []
+    rc, out, _ = run(["sudo", "-n", "/usr/local/sbin/sentinel-mysql-processlist"], timeout=12)
+    if rc != 0:
+        return []
 
-    def record_domain(name, enabled, source):
-        host = name.strip().rstrip(";").lower()
-        if not host or host in {"_", "localhost", "127.0.0.1", "::1"} or host.startswith("~") or host.startswith("$"):
-            return
-        if "." not in host:
-            return
-        prev = domains.get(host)
-        if prev is None or (enabled and not prev["enabled"]):
-            domains[host] = {"domain": host, "enabled": enabled, "source": source}
-
-    nginx_dirs = [
-        ("/etc/nginx/sites-enabled/*", True, "nginx"),
-        ("/etc/nginx/conf.d/*.conf", True, "nginx"),
-        ("/etc/nginx/sites-available/*", False, "nginx"),
-    ]
-    for pattern, enabled, source in nginx_dirs:
-        for path in sorted(glob.glob(pattern)):
-            if not os.path.isfile(path):
-                continue
-            try:
-                with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                    for raw_line in f:
-                        line = raw_line.split("#", 1)[0].strip()
-                        m = re.match(r"server_name\s+([^;]+);?", line)
-                        if m:
-                            for token in m.group(1).split():
-                                record_domain(token, enabled, source)
-            except OSError:
-                continue
-
-    apache_dirs = [
-        ("/etc/apache2/sites-enabled/*.conf", True, "apache"),
-        ("/etc/apache2/sites-available/*.conf", False, "apache"),
-    ]
-    for pattern, enabled, source in apache_dirs:
-        for path in sorted(glob.glob(pattern)):
-            if not os.path.isfile(path):
-                continue
-            try:
-                with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                    for raw_line in f:
-                        line = raw_line.split("#", 1)[0].strip()
-                        m = re.match(r"(?:ServerName|ServerAlias)\s+(.+)$", line, re.IGNORECASE)
-                        if m:
-                            for token in m.group(1).split():
-                                record_domain(token, enabled, source)
-            except OSError:
-                continue
-
-    caddy_files = ["/etc/caddy/Caddyfile"] + sorted(glob.glob("/etc/caddy/Caddyfile.d/*.caddy")) + sorted(glob.glob("/etc/caddy/conf.d/*.caddy"))
-    for path in caddy_files:
-        if not os.path.isfile(path):
+    rows = []
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 7:
+            continue
+        if parts[3] == "Query" and parts[6].startswith("SELECT ID, USER, DB, COMMAND"):
             continue
         try:
-            brace_depth = 0
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                for raw_line in f:
-                    line = raw_line.split("#", 1)[0].strip()
-                    if not line:
-                        continue
-                    if brace_depth == 0 and not line.startswith("{") and not line.startswith("(") and not line.startswith("import "):
-                        header = line.split("{", 1)[0].strip()
-                        if header:
-                            for token in re.split(r"[\s,]+", header):
-                                host = re.sub(r"^https?://", "", token)
-                                host = host.split(":", 1)[0]
-                                record_domain(host, True, "caddy")
-                    brace_depth = max(0, brace_depth + line.count("{") - line.count("}"))
-        except OSError:
+            pid = int(parts[0])
+            elapsed = int(parts[4])
+        except ValueError:
             continue
-
-    return sorted(domains.values(), key=lambda d: (not d["enabled"], d["domain"]))
+        rows.append({
+            "id": pid,
+            "user": parts[1],
+            "db": None if parts[2] in ("NULL", "") else parts[2],
+            "command": parts[3],
+            "time": elapsed,
+            "state": None if parts[5] in ("NULL", "") else parts[5],
+            "info": None if parts[6] in ("NULL", "") else parts[6],
+        })
+    return rows[:15]
 
 
 def get_top_processes():
+    """Top 10 processes by CPU, read-only and unprivileged."""
     rc, out, _ = run(["ps", "-eo", "pid,user,comm,%cpu,%mem", "--sort=-%cpu", "--no-headers"])
     if rc != 0:
         return []
-    items = []
+
+    skip_pids = {os.getpid(), os.getppid()}
+    try:
+        own_user = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        own_user = ""
+    rows = []
     for line in out.splitlines():
-        parts = line.split(None, 4)
+        parts = line.split()
         if len(parts) < 5:
             continue
-        pid_s, user_s, comm, cpu_s, mem_s = parts
-        if comm in {"ps", "sentinel-collector"}:
-            continue
         try:
-            items.append({
-                "pid": int(pid_s),
-                "user": user_s,
-                "command": comm,
-                "cpu_percent": float(cpu_s),
-                "mem_percent": float(mem_s),
-            })
+            pid = int(parts[0])
+            cpu = float(parts[3])
+            mem = float(parts[4])
         except ValueError:
             continue
-        if len(items) >= 10:
+        comm = parts[2]
+        shown_user = parts[1].rstrip("+")
+        if (
+            pid in skip_pids
+            or (shown_user and own_user.startswith(shown_user))
+            or comm in ("ps", "sentinel-collector")
+            or comm.startswith("sentinel-collector")
+        ):
+            continue
+        rows.append({
+            "pid": pid,
+            "user": parts[1],
+            "command": comm,
+            "cpu_percent": cpu,
+            "mem_percent": mem,
+        })
+        if len(rows) >= 10:
             break
-    return items
+    return rows
 
 
-def sanitize_sql(sql_text):
-    if not sql_text:
+IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+MAX_DOMAINS = 200
+
+
+def clean_host(token):
+    """Normalise a vhost token to a bare lowercase hostname."""
+    t = token.strip().strip('"\'').strip()
+    if not t:
+        return ""
+    if "://" in t:
+        t = t.split("://", 1)[1]
+    t = t.split("/", 1)[0]
+    t = t.split("#", 1)[0].strip()
+    if t.startswith("["):
+        t = t[1:].split("]", 1)[0]
+    elif ":" in t:
+        host, _, port = t.rpartition(":")
+        if port.isdigit():
+            t = host
+    t = t.rstrip(".").lower()
+    if not t or t in {"_", "default_server"}:
+        return ""
+    return t
+
+
+def read_conf(path):
+    """Read a vhost config; fall back to the sudo helper when permissions block us."""
+    try:
+        return Path(path).read_text(errors="ignore")
+    except OSError:
+        pass
+    rc, out, _ = run(["sudo", "-n", "/usr/local/sbin/sentinel-read-conf", path])
+    if rc == 0:
+        return out
+    return None
+
+
+def parse_nginx(path):
+    text = read_conf(path)
+    if text is None:
         return None
-    cleaned = re.sub(r"'[^']*'", "'***'", sql_text.strip())
-    return cleaned[:200]
+    found = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0]
+        m = re.search(r"\bserver_name\s+([^;]+);", line)
+        if not m:
+            continue
+        for token in m.group(1).split():
+            host = clean_host(token)
+            if host and not host.startswith("~"):
+                found.append(host)
+    return found
 
 
-def get_db_processes():
-    if not shutil.which("sudo"):
+def parse_apache(path):
+    text = read_conf(path)
+    if text is None:
+        return None
+    found = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0]
+        m = re.search(r"\bServer(?:Name|Alias)\s+(\S+)", line, re.IGNORECASE)
+        if m:
+            host = clean_host(m.group(1))
+            if host:
+                found.append(host)
+    return found
+
+
+def parse_caddy(path):
+    """Extract site addresses from top-level Caddyfile blocks."""
+    text = read_conf(path)
+    if text is None:
+        return None
+
+    found = []
+    depth = 0
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        opens = line.count("{")
+        closes = line.count("}")
+        if depth == 0 and line.endswith("{"):
+            header = line[:-1].strip()
+            if header and not header.startswith("("):
+                for part in re.split(r"[,\s]+", header):
+                    host = clean_host(part)
+                    if host and "." in host and not IP_RE.match(host):
+                        found.append(host)
+        depth = max(depth + opens - closes, 0)
+    return found
+
+
+def get_domains():
+    """Return (domains, failed_sources) from nginx, apache and caddy configs."""
+    sources = [
+        ("nginx", "/etc/nginx/sites-enabled/*", True),
+        ("nginx", "/etc/nginx/conf.d/*.conf", True),
+        ("nginx", "/etc/nginx/sites-available/*", False),
+        ("apache", "/etc/apache2/sites-enabled/*.conf", True),
+        ("apache", "/etc/apache2/sites-available/*.conf", False),
+        ("caddy", "/etc/caddy/Caddyfile", True),
+        ("caddy", "/etc/caddy/Caddyfile.d/*.caddy", True),
+        ("caddy", "/etc/caddy/conf.d/*.caddy", True),
+        ("caddy", "/etc/caddy/sites-available/*", False),
+    ]
+
+    found = {}
+    failed = []
+
+    for source, pattern, enabled in sources:
+        paths = sorted(globmod.glob(rp(pattern)))
+        if not paths:
+            continue
+        for path in paths:
+            if not os.path.isfile(path):
+                continue
+            if source == "nginx":
+                parsed = parse_nginx(path)
+            elif source == "apache":
+                parsed = parse_apache(path)
+            else:
+                parsed = parse_caddy(path)
+            if parsed is None:
+                failed.append(f"{source}:{path}")
+                continue
+            for domain in parsed:
+                current = found.get(domain)
+                if current is None or (enabled and not current["enabled"]):
+                    found[domain] = {
+                        "domain": domain,
+                        "enabled": enabled,
+                        "source": source,
+                    }
+
+    domains = sorted(found.values(), key=lambda d: (not d["enabled"], d["domain"]))[:MAX_DOMAINS]
+    return domains, sorted(set(failed))
+
+
+def get_web_domains():
+    helper = "/usr/local/sbin/sentinel-web-domains"
+    if not shutil.which("sudo") or not os.path.exists(helper):
         return []
-    rc, out, _ = run(["sudo", "-n", "/usr/local/sbin/sentinel-mysql-processlist"])
+    rc, out, _ = run(["sudo", "-n", helper])
     if rc != 0 or not out.strip():
         return []
-    items = []
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 6:
-            continue
-        pid_s, user_s, db_s, cmd_s, time_s, state_s = parts[:6]
-        info_s = parts[6] if len(parts) > 6 else ""
-        if cmd_s == "Sleep":
-            continue
-        try:
-            items.append({
-                "id": int(pid_s),
-                "db_type": "mysql",
-                "user": user_s,
-                "db": None if db_s in {"", "NULL"} else db_s,
-                "command": cmd_s,
-                "time_seconds": int(time_s),
-                "state": None if state_s in {"", "NULL"} else state_s,
-                "info": sanitize_sql(None if info_s in {"", "NULL"} else info_s),
-            })
-        except ValueError:
-            continue
-        if len(items) >= 15:
-            break
-    return items
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return []
+    return data if isinstance(data, list) else []
 
 
 services, failed_units = get_services_and_failed()
+domains, config_errors = get_domains()
 
 snapshot = {
     "schema_version": "1.0",
@@ -391,14 +486,16 @@ snapshot = {
     "disks": get_disks(),
     "services": services,
     "failed_units": failed_units,
+    "domains": domains,
+    "config_read_errors": config_errors,
     "oom_events_recent": 0,
     "fail2ban": get_fail2ban(),
     "ssh_auth_summary": get_ssh_auth_summary(),
+    "mysql_processlist": get_mysql_processlist(),
+    "top_processes": get_top_processes(),
     "listeners": get_listeners(),
     "firewall": get_firewall(),
-    "domains": get_domains(),
-    "top_processes": get_top_processes(),
-    "db_processes": get_db_processes(),
+    "web_domains": get_web_domains(),
 }
 
 print(json.dumps(snapshot))
