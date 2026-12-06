@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# /usr/local/sbin/sentinel-access (root:root 0755)
+# Single-line JSON output + journald logging via logger -t sentinel-access
+
+log_journal() {
+    logger -t sentinel-access -- "$*" 2>/dev/null || true
+}
+
+json_ok() {
+    python3 -c 'import json,sys; print(json.dumps({"ok": True, "action": sys.argv[1], "detail": sys.argv[2]}))' "$1" "$2"
+}
+
+json_err() {
+    local code="${2:-1}"
+    python3 -c 'import json,sys; print(json.dumps({"ok": False, "error": sys.argv[1]}))' "$1"
+    exit "$code"
+}
+
+validate_ip() {
+    local raw="${1:-}"
+    python3 - "$raw" <<'PY'
+import ipaddress, sys
+
+raw = sys.argv[1].strip()
+if not raw:
+    sys.exit(1)
+
+if "/" in raw:
+    net = ipaddress.ip_network(raw, strict=False)
+    if (net.version == 4 and net.prefixlen != 32) or (net.version == 6 and net.prefixlen != 128):
+        sys.exit(2)
+    addr = net.network_address
+else:
+    addr = ipaddress.ip_address(raw)
+
+if addr.is_unspecified or addr.is_multicast:
+    sys.exit(3)
+
+print(str(addr))
+PY
+}
+
+validate_port() {
+    case "${1:-}" in
+        22|3306|3456) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+validate_comment() {
+    [[ "${1:-}" =~ ^jagaserver:[A-Za-z0-9._:-]{1,64}$ ]]
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+    list)
+        out_json="$(python3 - <<'PY'
+import json, subprocess
+
+banned = []
+try:
+    out = subprocess.check_output(["fail2ban-client", "status", "sshd"], text=True, stderr=subprocess.DEVNULL)
+    for line in out.splitlines():
+        if "Banned IP list:" in line:
+            banned.extend(line.split("Banned IP list:", 1)[1].strip().split())
+except Exception:
+    pass
+
+ufw_rules = []
+try:
+    out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.DEVNULL)
+    for line in out.splitlines():
+        if "jagaserver:" in line:
+            ufw_rules.append(line.strip())
+except Exception:
+    pass
+
+print(json.dumps({"ok": True, "action": "list", "detail": f"{len(banned)} banned, {len(ufw_rules)} rules", "banned_ips": banned, "ufw_rules": ufw_rules}))
+PY
+)"
+        log_journal "list executed"
+        echo "$out_json"
+        ;;
+
+    allow)
+        raw_ip="${1:-}"
+        port="${2:-}"
+        comment="${3:-jagaserver:manual}"
+
+        norm_ip="$(validate_ip "$raw_ip")" || json_err "Invalid IP address (only single IP /32 or /128 allowed)" 64
+        validate_port "$port" || json_err "Port not in whitelist (22, 3306, 3456)" 64
+        validate_comment "$comment" || json_err "Comment must start with jagaserver: and contain only safe characters" 64
+
+        if ufw status | grep -Eq "^${port}/tcp[[:space:]]+ALLOW[[:space:]]+${norm_ip}([[:space:]]|$)"; then
+            log_journal "allow existed ip=$norm_ip port=$port comment=$comment"
+            json_ok "existed" "Rule already exists for $norm_ip:$port"
+            exit 0
+        fi
+
+        if out="$(ufw allow from "$norm_ip" to any port "$port" proto tcp comment "$comment" 2>&1)"; then
+            log_journal "allow ok ip=$norm_ip port=$port comment=$comment"
+            json_ok "allow" "$out"
+        else
+            log_journal "allow failed ip=$norm_ip port=$port err=$out"
+            json_err "ufw allow failed: $out" 1
+        fi
+        ;;
+
+    revoke)
+        raw_ip="${1:-}"
+        port="${2:-}"
+
+        norm_ip="$(validate_ip "$raw_ip")" || json_err "Invalid IP address" 64
+        validate_port "$port" || json_err "Port not in whitelist (22, 3306, 3456)" 64
+
+        deleted="$(python3 - "$norm_ip" "$port" <<'PY'
+import re, subprocess, sys
+
+ip = sys.argv[1]
+port = sys.argv[2]
+out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+
+nums = []
+pattern = re.compile(r"^\[\s*(\d+)\]\s+" + re.escape(port) + r"/tcp\s+ALLOW IN\s+" + re.escape(ip) + r"\b.*#\s*jagaserver:")
+for line in out.splitlines():
+    m = pattern.search(line)
+    if m:
+        nums.append(int(m.group(1)))
+
+if not nums:
+    print("0")
+    sys.exit(0)
+
+for n in sorted(nums, reverse=True):
+    subprocess.run(["ufw", "--force", "delete", str(n)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+print(str(len(nums)))
+PY
+)" || json_err "ufw revoke failed" 1
+
+        log_journal "revoke ok ip=$norm_ip port=$port deleted=$deleted"
+        if [[ "$deleted" == "0" ]]; then
+            json_ok "not_found" "No jagaserver rule found for $norm_ip:$port"
+        else
+            json_ok "revoke" "Deleted $deleted jagaserver rule(s) for $norm_ip:$port"
+        fi
+        ;;
+
+    unban)
+        raw_ip="${1:-}"
+        norm_ip="$(validate_ip "$raw_ip")" || json_err "Invalid IP address" 64
+
+        if out="$(fail2ban-client set sshd unbanip "$norm_ip" 2>&1)"; then
+            if fail2ban-client status sshd 2>/dev/null | grep -qE "(^|[[:space:]])${norm_ip}([[:space:]]|$)"; then
+                log_journal "unban verify_failed ip=$norm_ip"
+                json_err "IP $norm_ip still present in fail2ban sshd banned list" 1
+            fi
+            log_journal "unban ok ip=$norm_ip out=$out"
+            json_ok "unban" "$out"
+        else
+            log_journal "unban failed ip=$norm_ip err=$out"
+            json_err "fail2ban unban failed: $out" 1
+        fi
+        ;;
+
+    *)
+        json_err "Unknown command. Allowed: list, allow, revoke, unban" 64
+        ;;
+esac

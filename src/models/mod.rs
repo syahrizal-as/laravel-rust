@@ -1,3 +1,4 @@
+mod access;
 mod alert;
 mod audit_log;
 mod probe;
@@ -5,6 +6,7 @@ mod rbac;
 mod server;
 mod user;
 
+pub use access::{AccessEvent, AccessRule, ChangeRequest};
 pub use alert::{Alert, AlertAcknowledgement, AlertOccurrence, AlertPolicy, NotificationDelivery, RulePolicy};
 pub use audit_log::{AuditLog, sanitize_json_value};
 pub use probe::{CheckDefinition, MonitoringRun, ProbeResult, ServerCheck};

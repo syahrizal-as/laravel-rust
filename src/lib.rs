@@ -1,3 +1,4 @@
+pub mod access;
 pub mod actions;
 pub mod alerts;
 mod app;

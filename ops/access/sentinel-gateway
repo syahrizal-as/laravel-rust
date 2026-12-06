@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# /usr/local/sbin/sentinel-gateway (root:root 0755)
+# Used in ~sentinel_ro/.ssh/authorized_keys:
+#   command="/usr/local/sbin/sentinel-gateway",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty <pubkey>
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+case "$cmd" in
+    "snapshot"|"/usr/local/sbin/sentinel-collector snapshot")
+        exec /usr/local/sbin/sentinel-collector snapshot
+        ;;
+    "access list")
+        exec sudo -n /usr/local/sbin/sentinel-access list
+        ;;
+    "access allow "*)
+        read -r _ _ ip port comment extra <<<"$cmd"
+        if [[ -z "${ip:-}" || -z "${port:-}" || -z "${comment:-}" || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: access allow <ip> <port> <comment>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-access allow "$ip" "$port" "$comment"
+        ;;
+    "access revoke "*)
+        read -r _ _ ip port extra <<<"$cmd"
+        if [[ -z "${ip:-}" || -z "${port:-}" || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: access revoke <ip> <port>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-access revoke "$ip" "$port"
+        ;;
+    "access unban "*)
+        read -r _ _ ip extra <<<"$cmd"
+        if [[ -z "${ip:-}" || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: access unban <ip>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-access unban "$ip"
+        ;;
+    *)
+        echo '{"ok":false,"error":"Command not permitted by sentinel-gateway"}'
+        exit 65
+        ;;
+esac

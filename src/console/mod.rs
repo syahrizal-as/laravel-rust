@@ -1,3 +1,4 @@
+mod access;
 mod inspire;
 mod monitor;
 mod rbac;
@@ -12,4 +13,9 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule.command("retention:prune").daily().without_overlapping();
+
+    schedule
+        .command("access:expire")
+        .every_minute()
+        .without_overlapping();
 }
