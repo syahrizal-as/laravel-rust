@@ -597,7 +597,7 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
     let mut file_handles = Vec::with_capacity(sensitive_paths.len());
     for &(path, sev, markers, fix) in sensitive_paths {
         let url = format!("https://{domain}{path}");
-        file_handles.push(tokio::spawn(async move {
+        file_handles.push(laravel::task::spawn(async move {
             let res = client::get(&url)
                 .header("Range", "bytes=0-1023")
                 .header("User-Agent", "JagaServer-SecurityScanner/1.0 (read-only)")

@@ -158,7 +158,7 @@ async fn enforce_access_rate_limit(user_id: i64) -> laravel::Result<()> {
 }
 
 fn spawn_telegram(msg: String) {
-    tokio::spawn(async move {
+    laravel::task::spawn(async move {
         if let Err(err) = notifications::send_test_message(&msg).await {
             tracing::warn!(error = %err, "Access Telegram notification failed");
         }

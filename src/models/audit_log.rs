@@ -73,7 +73,7 @@ impl AuditLog {
                     .unwrap_or_else(|| "-".to_string());
                 let timestamp = log.created_at.to_string();
 
-                tokio::spawn(async move {
+                laravel::task::spawn(async move {
                     let msg = format!(
                         "[JagaServer Audit]\nAction: {action}\nActor: {actor}\nTarget: {target}\nIP: {ip}\nDetails: {details}\nTime: {timestamp}"
                     );
