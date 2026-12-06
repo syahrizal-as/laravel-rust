@@ -284,7 +284,7 @@ Aturan:
 
 ```php
 // .env
-JAGA_INGEST_URL=https://server.izaldev.my.id/api/ingest/events
+JAGA_INGEST_URL=https://ingest.izaldev.my.id/api/ingest/events
 JAGA_INGEST_SERVER_ID=3
 JAGA_INGEST_SECRET=...        # disimpan di secret manager, bukan git
 ```
