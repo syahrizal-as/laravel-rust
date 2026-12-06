@@ -90,6 +90,30 @@ export default function DomainShow({ server, domain, summaries }: DomainShowProp
                     </div>
                 )}
 
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">Keterangan Status HTTP:</div>
+                    <div className="mt-1.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                            <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-300">2xx</span>{' '}
+                            — Sukses (<span className="font-mono">200 OK</span>, halaman/API berhasil dimuat)
+                        </div>
+                        <div>
+                            <span className="font-mono font-semibold text-sky-600 dark:text-sky-300">3xx</span> —
+                            Redirect (<span className="font-mono">301/302/304</span>, pengalihan halaman/cache)
+                        </div>
+                        <div>
+                            <span className="font-mono font-semibold text-amber-600 dark:text-amber-300">4xx</span> —
+                            Error Klien (<span className="font-mono">404</span> tidak ditemukan,{' '}
+                            <span className="font-mono">401/403</span> ditolak, <span className="font-mono">422</span>)
+                        </div>
+                        <div>
+                            <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">5xx</span> —
+                            Error Server (<span className="font-mono">500</span> app crash,{' '}
+                            <span className="font-mono">502/504</span> upstream mati/timeout)
+                        </div>
+                    </div>
+                </div>
+
                 <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-xs">
