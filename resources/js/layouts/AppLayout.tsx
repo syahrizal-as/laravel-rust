@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { useTheme } from '../hooks/useTheme';
 import type { NavMenuItem, SharedProps } from '../types';
 
@@ -104,9 +104,27 @@ function MenuBadge({ icon, active }: { icon: string; active?: boolean }) {
 }
 
 export default function AppLayout({ title, children }: AppLayoutProps) {
-    const { auth, navigation, name, status } = usePage<SharedProps>().props;
+    const { auth, navigation, name, status, errors } = usePage<SharedProps>().props;
     const { theme, toggleTheme } = useTheme();
     const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+    const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+    useEffect(() => {
+        const errorEntries = errors ? Object.values(errors).filter(Boolean) : [];
+        if (errorEntries.length > 0) {
+            setToast({ type: 'error', message: String(errorEntries[0]) });
+            return;
+        }
+        if (status) {
+            setToast({ type: 'success', message: status });
+        }
+    }, [status, errors]);
+
+    useEffect(() => {
+        if (!toast) return;
+        const timer = window.setTimeout(() => setToast(null), 4500);
+        return () => window.clearTimeout(timer);
+    }, [toast]);
 
     const handleLogout = () => {
         router.post('/logout');
@@ -218,6 +236,34 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                     </div>
                 </main>
             </div>
+
+            {toast && (
+                <div
+                    role="alert"
+                    className={`fixed right-5 top-5 z-50 flex max-w-sm items-start gap-3 rounded-xl border px-4 py-3.5 shadow-xl backdrop-blur transition-all ${
+                        toast.type === 'success'
+                            ? 'border-emerald-500/40 bg-white/95 text-emerald-800 dark:bg-slate-900/95 dark:text-emerald-200'
+                            : 'border-rose-500/40 bg-white/95 text-rose-800 dark:bg-slate-900/95 dark:text-rose-200'
+                    }`}
+                >
+                    <span
+                        className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${
+                            toast.type === 'success' ? 'bg-emerald-500' : 'bg-rose-500'
+                        }`}
+                    >
+                        {toast.type === 'success' ? '✓' : '!'}
+                    </span>
+                    <div className="flex-1 text-sm font-medium">{toast.message}</div>
+                    <button
+                        type="button"
+                        onClick={() => setToast(null)}
+                        aria-label="Tutup notifikasi"
+                        className="text-xs opacity-60 hover:opacity-100"
+                    >
+                        ✕
+                    </button>
+                </div>
+            )}
         </div>
     );
 }

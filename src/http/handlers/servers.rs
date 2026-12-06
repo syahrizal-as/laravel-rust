@@ -221,6 +221,7 @@ pub async fn store(
 pub async fn update(
     Authenticated(user): Authenticated<User>,
     mut server: Server,
+    session: Session,
     input: ValidRequest<UpdateServerInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::update, &server).await?;
@@ -265,6 +266,7 @@ pub async fn update(
     )
     .await?;
 
+    session.flash("status", format!("Server `{}` berhasil diperbarui.", server.label));
     Ok(Redirect::back())
 }
 

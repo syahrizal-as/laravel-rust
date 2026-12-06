@@ -208,6 +208,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
 
 pub async fn toggle_permission(
     Authenticated(user): Authenticated<User>,
+    session: Session,
     input: ValidRequest<ToggleRolePermissionInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -255,11 +256,21 @@ pub async fn toggle_permission(
     )
     .await?;
 
+    session.flash(
+        "status",
+        format!(
+            "Permission `{}` pada role `{}` berhasil {}.",
+            permission.name,
+            role.name,
+            if input.enabled { "diaktifkan" } else { "dinonaktifkan" }
+        ),
+    );
     Ok(Redirect::back())
 }
 
 pub async fn store_user(
     Authenticated(user): Authenticated<User>,
+    session: Session,
     input: ValidRequest<CreateUserInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -305,12 +316,14 @@ pub async fn store_user(
     )
     .await?;
 
+    session.flash("status", format!("User `{}` berhasil ditambahkan.", created.email));
     Ok(Redirect::back())
 }
 
 pub async fn update_user(
     Authenticated(user): Authenticated<User>,
     mut target_user: User,
+    session: Session,
     input: ValidRequest<UpdateUserInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -375,12 +388,14 @@ pub async fn update_user(
     )
     .await?;
 
+    session.flash("status", format!("User `{}` berhasil diperbarui.", target_user.email));
     Ok(Redirect::back())
 }
 
 pub async fn destroy_user(
     Authenticated(user): Authenticated<User>,
     target_user: User,
+    session: Session,
     req: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -410,11 +425,13 @@ pub async fn destroy_user(
     )
     .await?;
 
+    session.flash("status", format!("User `{target_email}` berhasil dihapus."));
     Ok(Redirect::back())
 }
 
 pub async fn save_telegram(
     Authenticated(user): Authenticated<User>,
+    session: Session,
     input: ValidRequest<SaveTelegramInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -444,10 +461,15 @@ pub async fn save_telegram(
     )
     .await?;
 
+    session.flash("status", "Pengaturan Telegram berhasil disimpan.");
     Ok(Redirect::back())
 }
 
-pub async fn test_telegram(Authenticated(user): Authenticated<User>, req: Request) -> laravel::Result<Redirect> {
+pub async fn test_telegram(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    req: Request,
+) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
 
     let servers = Server::query()
@@ -489,10 +511,15 @@ pub async fn test_telegram(Authenticated(user): Authenticated<User>, req: Reques
     )
     .await?;
 
+    session.flash("status", "Pesan tes Telegram berhasil dikirim.");
     Ok(Redirect::back())
 }
 
-pub async fn dispatch_all_probes(Authenticated(user): Authenticated<User>, req: Request) -> laravel::Result<Redirect> {
+pub async fn dispatch_all_probes(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    req: Request,
+) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
 
     let run = dispatch_monitoring_run("manual", None, laravel::now().into()).await?;
@@ -510,6 +537,13 @@ pub async fn dispatch_all_probes(Authenticated(user): Authenticated<User>, req: 
     )
     .await?;
 
+    session.flash(
+        "status",
+        format!(
+            "Monitoring run #{} berhasil dijadwalkan ({} job).",
+            run.id, run.expected_jobs
+        ),
+    );
     Ok(Redirect::back())
 }
 
@@ -558,6 +592,7 @@ fn default_menu_active() -> bool {
 
 pub async fn store_role(
     Authenticated(user): Authenticated<User>,
+    session: Session,
     input: ValidRequest<RoleInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -594,12 +629,14 @@ pub async fn store_role(
     )
     .await?;
 
+    session.flash("status", format!("Role `{}` berhasil ditambahkan.", role.name));
     Ok(Redirect::back())
 }
 
 pub async fn update_role(
     Authenticated(user): Authenticated<User>,
     mut role: Role,
+    session: Session,
     input: ValidRequest<RoleInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -644,12 +681,14 @@ pub async fn update_role(
     )
     .await?;
 
+    session.flash("status", format!("Role `{new_name}` berhasil diperbarui."));
     Ok(Redirect::back())
 }
 
 pub async fn destroy_role(
     Authenticated(user): Authenticated<User>,
     role: Role,
+    session: Session,
     req: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -678,11 +717,13 @@ pub async fn destroy_role(
     )
     .await?;
 
+    session.flash("status", format!("Role `{role_name}` berhasil dihapus."));
     Ok(Redirect::back())
 }
 
 pub async fn store_permission(
     Authenticated(user): Authenticated<User>,
+    session: Session,
     input: ValidRequest<PermissionInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -719,12 +760,14 @@ pub async fn store_permission(
     )
     .await?;
 
+    session.flash("status", format!("Permission `{}` berhasil ditambahkan.", perm.name));
     Ok(Redirect::back())
 }
 
 pub async fn update_permission(
     Authenticated(user): Authenticated<User>,
     mut permission: Permission,
+    session: Session,
     input: ValidRequest<PermissionInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -769,12 +812,14 @@ pub async fn update_permission(
     )
     .await?;
 
+    session.flash("status", format!("Permission `{new_name}` berhasil diperbarui."));
     Ok(Redirect::back())
 }
 
 pub async fn destroy_permission(
     Authenticated(user): Authenticated<User>,
     permission: Permission,
+    session: Session,
     req: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -802,11 +847,13 @@ pub async fn destroy_permission(
     )
     .await?;
 
+    session.flash("status", format!("Permission `{perm_name}` berhasil dihapus."));
     Ok(Redirect::back())
 }
 
 pub async fn store_menu(
     Authenticated(user): Authenticated<User>,
+    session: Session,
     input: ValidRequest<MenuInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -840,12 +887,14 @@ pub async fn store_menu(
     )
     .await?;
 
+    session.flash("status", format!("Menu `{}` berhasil ditambahkan.", menu.title));
     Ok(Redirect::back())
 }
 
 pub async fn update_menu(
     Authenticated(user): Authenticated<User>,
     mut menu: Menu,
+    session: Session,
     input: ValidRequest<MenuInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -885,12 +934,14 @@ pub async fn update_menu(
     )
     .await?;
 
+    session.flash("status", format!("Menu `{title}` berhasil diperbarui."));
     Ok(Redirect::back())
 }
 
 pub async fn destroy_menu(
     Authenticated(user): Authenticated<User>,
     menu: Menu,
+    session: Session,
     req: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
@@ -909,5 +960,6 @@ pub async fn destroy_menu(
     )
     .await?;
 
+    session.flash("status", format!("Menu `{menu_title}` berhasil dihapus."));
     Ok(Redirect::back())
 }

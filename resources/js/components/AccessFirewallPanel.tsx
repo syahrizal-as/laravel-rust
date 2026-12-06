@@ -167,7 +167,7 @@ export default function AccessFirewallPanel({
     currentUserId,
 }: AccessFirewallData) {
     const page = usePage<SharedProps>();
-    const flashStatus = (page.props.flash as { status?: string } | undefined)?.status;
+    const flashStatus = page.props.status ?? (page.props.flash as { status?: string } | undefined)?.status;
     const errors = page.props.errors ?? {};
 
     const firstReadyServer = useMemo(() => servers.find((s) => s.has_ssh_secret)?.id ?? servers[0]?.id ?? 0, [servers]);

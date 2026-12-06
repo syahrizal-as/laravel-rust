@@ -27,6 +27,7 @@ fn default_enabled() -> bool {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     server: Server,
+    session: Session,
     input: ValidRequest<NewEndpointInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::update, &server).await?;
@@ -57,6 +58,10 @@ pub async fn store(
     )
     .await?;
 
+    session.flash(
+        "status",
+        format!("Endpoint {}:{} berhasil ditambahkan.", endpoint.host, endpoint.port),
+    );
     Ok(Redirect::back())
 }
 
@@ -64,6 +69,7 @@ pub async fn toggle(
     Authenticated(user): Authenticated<User>,
     server: Server,
     mut endpoint: Endpoint,
+    session: Session,
     req: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::update, &server).await?;
@@ -88,6 +94,15 @@ pub async fn toggle(
     )
     .await?;
 
+    session.flash(
+        "status",
+        format!(
+            "Endpoint {}:{} berhasil {}.",
+            endpoint.host,
+            endpoint.port,
+            if next_enabled { "diaktifkan" } else { "dinonaktifkan" }
+        ),
+    );
     Ok(Redirect::back())
 }
 
@@ -95,6 +110,7 @@ pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     server: Server,
     endpoint: Endpoint,
+    session: Session,
     req: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::update, &server).await?;
@@ -125,5 +141,6 @@ pub async fn destroy(
     )
     .await?;
 
+    session.flash("status", format!("Endpoint {host}:{port} berhasil dihapus."));
     Ok(Redirect::back())
 }

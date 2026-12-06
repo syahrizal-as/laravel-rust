@@ -7,6 +7,7 @@ use crate::models::{Alert, AlertPolicy, AuditLog, User};
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     mut alert: Alert,
+    session: Session,
     request: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(AlertPolicy::resolve, &alert).await?;
@@ -38,5 +39,6 @@ pub async fn store(
     )
     .await?;
 
+    session.flash("status", "Alert berhasil ditandai resolved.");
     Ok(Redirect::back())
 }

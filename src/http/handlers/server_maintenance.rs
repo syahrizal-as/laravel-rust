@@ -26,6 +26,7 @@ fn default_allow_drift() -> bool {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     server: Server,
+    session: Session,
     input: ValidRequest<NewMaintenanceInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::manage_maintenance, &server).await?;
@@ -60,5 +61,6 @@ pub async fn store(
     )
     .await?;
 
+    session.flash("status", "Maintenance window berhasil dibuat.");
     Ok(Redirect::back())
 }

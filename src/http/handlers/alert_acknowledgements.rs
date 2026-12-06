@@ -15,6 +15,7 @@ pub struct AcknowledgeAlertInput {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     mut alert: Alert,
+    session: Session,
     input: ValidRequest<AcknowledgeAlertInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(AlertPolicy::acknowledge, &alert).await?;
@@ -47,5 +48,6 @@ pub async fn store(
     )
     .await?;
 
+    session.flash("status", "Alert berhasil di-acknowledge.");
     Ok(Redirect::back())
 }
