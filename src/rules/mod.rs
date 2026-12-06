@@ -303,7 +303,9 @@ fn evaluate_ssh(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec
             }),
         });
 
-        let missing_or_incomplete = wd.parse_errors > 0;
+        // A single unparsable line is usually a transient/partial write; only
+        // alert when parsing keeps failing across several lines.
+        let missing_or_incomplete = wd.parse_errors >= 3;
         out.push(RuleEvaluation {
             rule_code: "WEB_LOG_MISSING".to_owned(),
             severity: "warning".to_owned(),
