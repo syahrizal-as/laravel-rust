@@ -75,7 +75,7 @@ pub fn routes(route: &mut Router) {
         route.get("/access", access::index);
         route.post("/access/unban", access::unban);
         route.post("/access/rules", access::store_rule);
-        route.delete("/access/rules/{rule}", access::destroy_rule);
+        route.delete("/access/rules/{access_rule}", access::destroy_rule);
         route.post(
             "/access/change-requests/{change_request}/approve",
             access::approve_change_request,
