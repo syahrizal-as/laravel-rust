@@ -66,6 +66,10 @@ impl RunProbeJob {
         })
         .await?;
 
+        if definition.probe_type == "ssh" && probe_result.status == "success" {
+            persist_web_domain_summaries(server.id, &probe_result.metrics).await?;
+        }
+
         let evaluations = evaluate_probe_result(
             &definition.probe_type,
             &probe_result.status,
@@ -175,4 +179,68 @@ async fn execute_probe(
             evidence: serde_json::json!({ "probe_type": other }),
         },
     }
+}
+
+async fn persist_web_domain_summaries(server_id: i64, metrics: &serde_json::Value) -> laravel::Result<()> {
+    let Ok(snapshot) = serde_json::from_value::<probes::ssh::CollectorSnapshot>(metrics.clone()) else {
+        return Ok(());
+    };
+    if snapshot.web_domains.is_empty() {
+        return Ok(());
+    }
+
+    let now = laravel::now();
+    let now_ts: laravel::time::Timestamp = now.clone().into();
+
+    for wd in snapshot.web_domains {
+        let win_secs = (wd.window_seconds as i64).max(60);
+        let epoch_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let bucket_start_secs = (epoch_secs / win_secs) * win_secs;
+        let offset_secs = (epoch_secs - bucket_start_secs).max(0);
+        let window_start: laravel::time::Timestamp =
+            (now.clone() - laravel::time::SignedDuration::from_secs(offset_secs)).into();
+
+        let domain = wd.domain;
+        let source = wd.source;
+        let window_seconds = wd.window_seconds;
+        let requests = wd.requests;
+        let status_2xx = wd.status_2xx;
+        let status_3xx = wd.status_3xx;
+        let status_4xx = wd.status_4xx;
+        let status_5xx = wd.status_5xx;
+        let login_paths = serde_json::to_value(&wd.login_paths).unwrap_or_else(|_| serde_json::json!([]));
+        let top_errors = serde_json::to_value(&wd.top_errors).unwrap_or_else(|_| serde_json::json!([]));
+        let parse_errors = wd.parse_errors;
+
+        db::query!(
+            "INSERT INTO domain_log_summaries (
+                server_id, domain, source, window_start, window_seconds,
+                requests, status_2xx, status_3xx, status_4xx, status_5xx,
+                login_paths, top_errors, parse_errors, collected_at
+             ) VALUES (
+                {server_id}, {domain}, {source}, {window_start}, {window_seconds},
+                {requests}, {status_2xx}, {status_3xx}, {status_4xx}, {status_5xx},
+                {login_paths}, {top_errors}, {parse_errors}, {now_ts}
+             )
+             ON CONFLICT (server_id, domain, window_start) DO UPDATE SET
+                source = EXCLUDED.source,
+                window_seconds = EXCLUDED.window_seconds,
+                requests = EXCLUDED.requests,
+                status_2xx = EXCLUDED.status_2xx,
+                status_3xx = EXCLUDED.status_3xx,
+                status_4xx = EXCLUDED.status_4xx,
+                status_5xx = EXCLUDED.status_5xx,
+                login_paths = EXCLUDED.login_paths,
+                top_errors = EXCLUDED.top_errors,
+                parse_errors = EXCLUDED.parse_errors,
+                collected_at = EXCLUDED.collected_at"
+        )
+        .insert()
+        .await?;
+    }
+
+    Ok(())
 }

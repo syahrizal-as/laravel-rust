@@ -25,6 +25,7 @@ pub fn routes(route: &mut Router) {
         route.get("/servers", servers::index);
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
+        route.get("/servers/{server}/domains/{domain}", servers::show_domain);
         route.patch("/servers/{server}", servers::update);
         route.post("/servers/{server}/endpoints", server_endpoints::store);
         route.patch(

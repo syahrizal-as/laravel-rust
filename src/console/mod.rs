@@ -1,5 +1,6 @@
 pub(crate) mod access;
 mod inspire;
+mod logs;
 mod monitor;
 mod rbac;
 
@@ -15,4 +16,6 @@ fn schedule(schedule: &mut Schedule) {
     schedule.command("retention:prune").daily().without_overlapping();
 
     schedule.command("access:expire").every_minute().without_overlapping();
+
+    schedule.command("logs:prune").hourly().without_overlapping();
 }

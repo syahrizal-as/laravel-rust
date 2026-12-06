@@ -30,6 +30,10 @@ const MVP_POLICIES: &[(&str, &str, &str)] = &[
     ("SERVICE_DOWN", "critical", "Systemd service inactive"),
     ("FAIL2BAN_INACTIVE", "warning", "Fail2ban or sshd jail inactive"),
     ("DB_PUBLIC_ANYWHERE", "critical", "Database port exposed to public"),
+    ("WEB_5XX_SPIKE", "critical", "Web 5xx spike on domain"),
+    ("WEB_ERROR_LOG", "warning", "Repeated web error log on domain"),
+    ("WEB_LOG_MISSING", "warning", "Web domain log missing or incomplete"),
+    ("LOGIN_FAILED_BURST", "warning", "Failed login burst on domain"),
 ];
 
 pub async fn seed_rule_policies() -> laravel::Result<()> {
@@ -249,6 +253,77 @@ fn evaluate_ssh(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec
             violated: !fw.exposed_db_ports.is_empty(),
             recovered: fw.exposed_db_ports.is_empty(),
             evidence: json!({ "exposed_db_ports": fw.exposed_db_ports }),
+        });
+    }
+
+    for wd in &snapshot.web_domains {
+        let ratio_5xx = if wd.requests > 0 {
+            (wd.status_5xx as f64) / (wd.requests as f64)
+        } else {
+            0.0
+        };
+        let spike_5xx = wd.status_5xx >= 10 || (wd.status_5xx > 0 && ratio_5xx > 0.02);
+        out.push(RuleEvaluation {
+            rule_code: "WEB_5XX_SPIKE".to_owned(),
+            severity: "critical".to_owned(),
+            title: format!("Web 5xx spike on {}", wd.domain),
+            resource_key: format!("domain:{}", wd.domain),
+            reason_code: "WEB_5XX_SPIKE".to_owned(),
+            violated: spike_5xx,
+            recovered: !spike_5xx,
+            evidence: json!({
+                "domain": wd.domain,
+                "requests": wd.requests,
+                "status_5xx": wd.status_5xx,
+                "ratio_5xx": ratio_5xx,
+            }),
+        });
+
+        let repeated_error = wd.top_errors.iter().find(|e| e.count >= 3);
+        out.push(RuleEvaluation {
+            rule_code: "WEB_ERROR_LOG".to_owned(),
+            severity: "warning".to_owned(),
+            title: format!("Repeated web error on {}", wd.domain),
+            resource_key: format!("domain:{}", wd.domain),
+            reason_code: "WEB_ERROR_LOG".to_owned(),
+            violated: repeated_error.is_some(),
+            recovered: repeated_error.is_none(),
+            evidence: json!({
+                "domain": wd.domain,
+                "top_error": repeated_error.map(|e| &e.message),
+                "count": repeated_error.map(|e| e.count).unwrap_or(0),
+            }),
+        });
+
+        let missing_or_incomplete = wd.parse_errors > 0;
+        out.push(RuleEvaluation {
+            rule_code: "WEB_LOG_MISSING".to_owned(),
+            severity: "warning".to_owned(),
+            title: format!("Web log incomplete on {}", wd.domain),
+            resource_key: format!("domain:{}", wd.domain),
+            reason_code: "WEB_LOG_MISSING".to_owned(),
+            violated: missing_or_incomplete,
+            recovered: !missing_or_incomplete,
+            evidence: json!({
+                "domain": wd.domain,
+                "parse_errors": wd.parse_errors,
+            }),
+        });
+
+        let failed_logins: i32 = wd.login_paths.iter().map(|lp| lp.failed).sum();
+        let login_burst = failed_logins >= 20;
+        out.push(RuleEvaluation {
+            rule_code: "LOGIN_FAILED_BURST".to_owned(),
+            severity: "warning".to_owned(),
+            title: format!("Failed login burst on {}", wd.domain),
+            resource_key: format!("domain:{}", wd.domain),
+            reason_code: "LOGIN_FAILED_BURST".to_owned(),
+            violated: login_burst,
+            recovered: !login_burst,
+            evidence: json!({
+                "domain": wd.domain,
+                "failed_logins": failed_logins,
+            }),
         });
     }
 

@@ -1,0 +1,163 @@
+import { Link } from '@inertiajs/react';
+import TablePagination, { usePagination } from '../../components/TablePagination';
+import AppLayout from '../../layouts/AppLayout';
+import type { ServerItem } from '../../types';
+
+interface DomainSummaryRow {
+    id: number;
+    domain: string;
+    source: string;
+    window_start: string;
+    window_seconds: number;
+    requests: number;
+    status_2xx: number;
+    status_3xx: number;
+    status_4xx: number;
+    status_5xx: number;
+    login_paths: Array<{ path: string; total: number; ok: number; failed: number }>;
+    top_errors: Array<{ message: string; count: number }>;
+    parse_errors: number;
+    collected_at: string;
+}
+
+interface DomainShowProps {
+    server: ServerItem;
+    domain: string;
+    summaries: DomainSummaryRow[];
+}
+
+function formatWib(raw: string | null | undefined): string {
+    if (!raw) return '-';
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    return `${parsed.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+    })} WIB`;
+}
+
+export default function DomainShow({ server, domain, summaries }: DomainShowProps) {
+    const pagination = usePagination(summaries, 15);
+    const latest = summaries[0];
+
+    return (
+        <AppLayout title={`Domain: ${domain} — ${server.label}`}>
+            <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <Link
+                            href={`/servers/${server.id}`}
+                            className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                        >
+                            ← Kembali ke {server.label}
+                        </Link>
+                        <h2 className="mt-1 font-mono text-xl font-semibold text-slate-900 dark:text-white">
+                            {domain}
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Ringkasan log web 24 jam terakhir ({summaries.length} window)
+                        </p>
+                    </div>
+                </div>
+
+                {latest && (
+                    <div className="grid gap-4 sm:grid-cols-4">
+                        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/70">
+                            <div className="text-xs text-slate-500">Requests (terbaru)</div>
+                            <div className="mt-1 font-mono text-xl font-semibold">{latest.requests}</div>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/70">
+                            <div className="text-xs text-slate-500">4xx</div>
+                            <div className="mt-1 font-mono text-xl font-semibold text-amber-600 dark:text-amber-300">
+                                {latest.status_4xx}
+                            </div>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/70">
+                            <div className="text-xs text-slate-500">5xx</div>
+                            <div className="mt-1 font-mono text-xl font-semibold text-rose-600 dark:text-rose-400">
+                                {latest.status_5xx}
+                            </div>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900/70">
+                            <div className="text-xs text-slate-500">Parse Errors</div>
+                            <div className="mt-1 font-mono text-xl font-semibold">{latest.parse_errors}</div>
+                        </div>
+                    </div>
+                )}
+
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                            <thead>
+                                <tr className="border-b border-slate-200 uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                    <th className="px-4 py-3">Window Start (WIB)</th>
+                                    <th className="px-4 py-3">Source</th>
+                                    <th className="px-4 py-3">Requests</th>
+                                    <th className="px-4 py-3">2xx / 3xx</th>
+                                    <th className="px-4 py-3">4xx</th>
+                                    <th className="px-4 py-3">5xx</th>
+                                    <th className="px-4 py-3">Login Paths</th>
+                                    <th className="px-4 py-3">Top Errors</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                                {pagination.paginatedItems.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                            Belum ada data 24 jam terakhir untuk domain ini.
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    pagination.paginatedItems.map((row) => (
+                                        <tr key={row.id}>
+                                            <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-500">
+                                                {formatWib(row.window_start)}
+                                            </td>
+                                            <td className="px-4 py-2.5 font-mono">{row.source}</td>
+                                            <td className="px-4 py-2.5 font-mono font-semibold">{row.requests}</td>
+                                            <td className="px-4 py-2.5 font-mono">
+                                                {row.status_2xx} / {row.status_3xx}
+                                            </td>
+                                            <td className="px-4 py-2.5 font-mono text-amber-600 dark:text-amber-300">
+                                                {row.status_4xx}
+                                            </td>
+                                            <td className="px-4 py-2.5 font-mono text-rose-600 dark:text-rose-400">
+                                                {row.status_5xx}
+                                            </td>
+                                            <td className="px-4 py-2.5 font-mono">
+                                                {(row.login_paths ?? []).length === 0
+                                                    ? '-'
+                                                    : row.login_paths
+                                                          .map((lp) => `${lp.path} (${lp.ok}ok/${lp.failed}fail)`)
+                                                          .join(', ')}
+                                            </td>
+                                            <td className="max-w-xs truncate px-4 py-2.5 font-mono text-rose-600 dark:text-rose-300">
+                                                {(row.top_errors ?? []).length === 0
+                                                    ? '-'
+                                                    : row.top_errors
+                                                          .map((e) => `[${e.count}x] ${e.message}`)
+                                                          .join('; ')}
+                                            </td>
+                                        </tr>
+                                    ))
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                    <TablePagination
+                        total={summaries.length}
+                        page={pagination.page}
+                        pageSize={pagination.pageSize}
+                        onPageChange={pagination.setPage}
+                        onPageSizeChange={pagination.setPageSize}
+                    />
+                </div>
+            </div>
+        </AppLayout>
+    );
+}

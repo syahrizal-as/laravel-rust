@@ -1,14 +1,38 @@
+use std::collections::HashMap;
+
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::time::SignedDuration;
 use laravel::validation::{ValidRequest, invalid};
+use serde::Serialize;
 
 use crate::geoip;
 use crate::http::handlers::server_probes::ensure_default_checks_for_server;
 use crate::models::{
-    Alert, AuditLog, CheckDefinition, Endpoint, MaintenanceWindow, ProbeResult, Server, ServerCheck, ServerPolicy, User,
+    Alert, AuditLog, CheckDefinition, DomainLogSummary, Endpoint, MaintenanceWindow, ProbeResult, Server, ServerCheck,
+    ServerPolicy, User,
 };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainCardSummary {
+    pub domain: String,
+    pub source: String,
+    pub window_start: laravel::time::Timestamp,
+    pub window_seconds: i32,
+    pub requests: i32,
+    pub status_2xx: i32,
+    pub status_3xx: i32,
+    pub status_4xx: i32,
+    pub status_5xx: i32,
+    pub login_paths: serde_json::Value,
+    pub top_errors: serde_json::Value,
+    pub parse_errors: i32,
+    pub collected_at: laravel::time::Timestamp,
+    pub sparkline_24h: Vec<i32>,
+}
 
 #[laravel::query]
 pub struct ServerFilters {
@@ -152,6 +176,45 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
     }
     let ip_geo = geoip::resolve_many(all_ips).await;
 
+    let cutoff_24h: laravel::time::Timestamp = (laravel::now() - SignedDuration::from_hours(24)).into();
+    let domain_rows = DomainLogSummary::query()
+        .filter(DomainLogSummary::server_id.eq(server.id) & DomainLogSummary::collected_at.ge(cutoff_24h))
+        .order_by(DomainLogSummary::collected_at.desc())
+        .limit(500)
+        .get()
+        .await?;
+
+    let mut by_domain: HashMap<String, Vec<DomainLogSummary>> = HashMap::new();
+    for row in domain_rows {
+        by_domain.entry(row.domain.clone()).or_default().push(row);
+    }
+
+    let mut domain_summaries: Vec<DomainCardSummary> = by_domain
+        .into_iter()
+        .filter_map(|(_domain, mut rows)| {
+            rows.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+            let latest = rows.first()?.clone();
+            let sparkline_24h: Vec<i32> = rows.iter().take(24).rev().map(|r| r.requests).collect();
+            Some(DomainCardSummary {
+                domain: latest.domain,
+                source: latest.source,
+                window_start: latest.window_start,
+                window_seconds: latest.window_seconds,
+                requests: latest.requests,
+                status_2xx: latest.status_2xx,
+                status_3xx: latest.status_3xx,
+                status_4xx: latest.status_4xx,
+                status_5xx: latest.status_5xx,
+                login_paths: latest.login_paths,
+                top_errors: latest.top_errors,
+                parse_errors: latest.parse_errors,
+                collected_at: latest.collected_at,
+                sparkline_24h,
+            })
+        })
+        .collect();
+    domain_summaries.sort_by(|a, b| b.status_5xx.cmp(&a.status_5xx).then_with(|| a.domain.cmp(&b.domain)));
+
     Ok(inertia::render(
         "Servers/Show",
         props! {
@@ -161,10 +224,40 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
             recentProbes => recent_probes,
             latestSshProbe => latest_ssh_probe,
             openAlerts => open_alerts,
+            domainSummaries => domain_summaries,
             sshPort => ssh_port,
             ipGeo => ip_geo,
             canManage => can_manage,
             canManageMaintenance => can_manage_maintenance,
+        },
+    ))
+}
+
+pub async fn show_domain(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    Params(domain): Params<String>,
+) -> laravel::Result<Page> {
+    user.authorize(ServerPolicy::view, &server).await?;
+
+    let cutoff_24h: laravel::time::Timestamp = (laravel::now() - SignedDuration::from_hours(24)).into();
+    let summaries = DomainLogSummary::query()
+        .filter(
+            DomainLogSummary::server_id.eq(server.id)
+                & DomainLogSummary::domain.eq(domain.as_str())
+                & DomainLogSummary::collected_at.ge(cutoff_24h),
+        )
+        .order_by(DomainLogSummary::window_start.desc())
+        .limit(200)
+        .get()
+        .await?;
+
+    Ok(inertia::render(
+        "Servers/DomainShow",
+        props! {
+            server,
+            domain,
+            summaries,
         },
     ))
 }

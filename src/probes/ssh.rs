@@ -35,6 +35,8 @@ pub struct CollectorSnapshot {
     #[serde(default)]
     pub domains: Vec<DomainSnapshot>,
     #[serde(default)]
+    pub web_domains: Vec<WebDomainSnapshot>,
+    #[serde(default)]
     pub top_processes: Vec<ProcessSnapshot>,
     #[serde(default)]
     pub db_processes: Vec<DbProcessSnapshot>,
@@ -117,6 +119,52 @@ pub struct DomainSnapshot {
     pub domain: String,
     pub enabled: bool,
     pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginPathStat {
+    pub path: String,
+    #[serde(default)]
+    pub total: i32,
+    #[serde(default)]
+    pub ok: i32,
+    #[serde(default)]
+    pub failed: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainTopError {
+    pub message: String,
+    #[serde(default)]
+    pub count: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebDomainSnapshot {
+    pub domain: String,
+    pub source: String,
+    #[serde(default = "default_window_seconds")]
+    pub window_seconds: i32,
+    #[serde(default)]
+    pub requests: i32,
+    #[serde(default)]
+    pub status_2xx: i32,
+    #[serde(default)]
+    pub status_3xx: i32,
+    #[serde(default)]
+    pub status_4xx: i32,
+    #[serde(default)]
+    pub status_5xx: i32,
+    #[serde(default)]
+    pub login_paths: Vec<LoginPathStat>,
+    #[serde(default)]
+    pub top_errors: Vec<DomainTopError>,
+    #[serde(default)]
+    pub parse_errors: i32,
+}
+
+fn default_window_seconds() -> i32 {
+    900
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,6 +313,25 @@ pub fn parse_collector_output(raw_stdout: &str, duration_ms: i32) -> ProbeOutcom
                 info: mask_sql_literals(item.info.clone()),
             })
             .collect();
+    }
+
+    if snapshot.web_domains.len() > 50 {
+        snapshot.web_domains.truncate(50);
+    }
+    for wd in &mut snapshot.web_domains {
+        wd.domain = sanitize_probe_text(&wd.domain, 255, 1);
+        wd.source = sanitize_probe_text(&wd.source, 20, 1);
+        wd.window_seconds = wd.window_seconds.max(60);
+        for lp in &mut wd.login_paths {
+            let clean_path = lp.path.split('?').next().unwrap_or(&lp.path);
+            lp.path = sanitize_probe_text(clean_path, 255, 1);
+        }
+        if wd.top_errors.len() > 3 {
+            wd.top_errors.truncate(3);
+        }
+        for err in &mut wd.top_errors {
+            err.message = sanitize_probe_text(&err.message, 200, 1);
+        }
     }
 
     let metrics = serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}));
