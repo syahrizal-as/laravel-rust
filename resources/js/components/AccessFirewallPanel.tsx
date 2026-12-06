@@ -300,14 +300,17 @@ export default function AccessFirewallPanel({
                             onClick={() => setConfirm({ type: 'lock' })}
                             className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-sm font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
                         >
-                            Lock Access Control
+                            Lock Access Control (Semua Server)
                         </button>
                     )}
                 </div>
 
                 {locked && (
                     <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
-                        <p className="font-semibold">Access control terkunci — buka lewat CLI server</p>
+                        <p className="font-semibold">
+                            Access control terkunci untuk semua server (
+                            {servers.map((s) => s.label).join(', ') || '0 server'}) — buka lewat CLI server
+                        </p>
                         <p className="mt-1 text-xs opacity-90">
                             Semua aksi tulis (allow, revoke, unban) dinonaktifkan sementara. Jalankan{' '}
                             <code className="rounded bg-black/10 px-1.5 py-0.5 font-mono dark:bg-white/10">
@@ -873,8 +876,20 @@ export default function AccessFirewallPanel({
                             {confirm.type === 'lock' && (
                                 <div className="space-y-3">
                                     <p>
-                                        Setelah dikunci, halaman ini tidak bisa dipakai untuk mengubah rule atau unban
-                                        sampai dibuka lewat CLI server.
+                                        Kunci ini bersifat <span className="font-semibold">global</span> untuk{' '}
+                                        <span className="font-semibold">semua server aktif</span> ({servers.length}{' '}
+                                        server):
+                                    </p>
+                                    <ul className="space-y-1 rounded-lg bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
+                                        {servers.map((s) => (
+                                            <li key={s.id}>
+                                                • {s.label} ({s.hostname})
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                                        Setelah dikunci, seluruh aksi allow, revoke, dan unban di halaman ini
+                                        dinonaktifkan sampai dibuka lewat CLI server.
                                     </p>
                                     <input
                                         type="text"
