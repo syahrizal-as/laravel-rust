@@ -677,7 +677,9 @@ pub async fn destroy_rule(
         Err(err) => {
             let err_str = err.to_string();
             tracing::error!(error = %err_str, path = %path, "destroy_rule failed");
-            spawn_telegram(format!("🚨 Detail error {method} {path} (IP {ip}): {err_str}"));
+            let detail_msg = format!("🚨 Detail error {method} {path} (IP {ip}): {err_str}");
+            crate::http::middleware::append_app_error_log(&detail_msg);
+            spawn_telegram(detail_msg);
             Err(err)
         }
     }

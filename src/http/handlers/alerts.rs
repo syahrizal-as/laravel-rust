@@ -1,8 +1,75 @@
+use std::path::Path;
+use std::time::Duration;
+
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use serde::Serialize;
+use tokio::process::Command;
 
 use crate::models::{Alert, AlertAcknowledgement, AlertOccurrence, AlertPolicy, NotificationDelivery, Server, User};
+use crate::sanitization::sanitize_probe_text;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppLogsPayload {
+    pub can_view_logs: bool,
+    pub error_file_lines: Vec<String>,
+    pub journal_lines: Vec<String>,
+}
+
+fn read_storage_error_logs() -> Vec<String> {
+    let dir = Path::new("storage/logs");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+
+    let mut lines = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("log")
+            && let Ok(content) = std::fs::read_to_string(&path)
+        {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    lines.push(sanitize_probe_text(trimmed, 512, 2));
+                }
+            }
+        }
+    }
+    lines.reverse();
+    lines.truncate(150);
+    lines
+}
+
+async fn read_journal_logs() -> Vec<String> {
+    let mut cmd = Command::new("journalctl");
+    cmd.arg("-u")
+        .arg("jagaserver")
+        .arg("-n")
+        .arg("150")
+        .arg("--no-pager")
+        .arg("--output=short-iso")
+        .kill_on_drop(true);
+
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| sanitize_probe_text(l, 512, 2))
+        .collect();
+    lines.reverse();
+    lines
+}
 
 #[laravel::query]
 pub struct AlertFilters {
@@ -36,11 +103,27 @@ pub async fn index(
     let alerts = query.limit(100).get().await?;
     let servers = Server::query().order_by(Server::label.asc()).get().await?;
 
+    let can_view_logs = user.has_role("owner").await? || user.has_role("operator").await?;
+    let app_logs = if can_view_logs {
+        AppLogsPayload {
+            can_view_logs: true,
+            error_file_lines: read_storage_error_logs(),
+            journal_lines: read_journal_logs().await,
+        }
+    } else {
+        AppLogsPayload {
+            can_view_logs: false,
+            error_file_lines: Vec::new(),
+            journal_lines: Vec::new(),
+        }
+    };
+
     Ok(inertia::render(
         "Alerts/Index",
         props! {
             alerts,
             servers,
+            appLogs => app_logs,
             filters => serde_json::json!({
                 "state": filters.state,
                 "severity": filters.severity,
