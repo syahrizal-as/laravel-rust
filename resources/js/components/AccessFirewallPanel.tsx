@@ -29,6 +29,7 @@ interface AccessRuleItem {
     notes: string | null;
     created_at: string;
     can_revoke: boolean;
+    can_delete?: boolean;
 }
 
 interface AccessEventItem {
@@ -556,6 +557,20 @@ export default function AccessFirewallPanel({
                                                     >
                                                         Revoke
                                                     </button>
+                                                ) : rule.can_delete && !locked ? (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setConfirm({
+                                                                type: 'revoke',
+                                                                rule,
+                                                                needsApproval: false,
+                                                            })
+                                                        }
+                                                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                                    >
+                                                        Hapus
+                                                    </button>
                                                 ) : (
                                                     <span className="text-xs text-slate-400">-</span>
                                                 )}
@@ -806,7 +821,10 @@ export default function AccessFirewallPanel({
                     <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900">
                         <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                             {confirm.type === 'allow' && 'Konfirmasi Izinkan IP'}
-                            {confirm.type === 'revoke' && 'Konfirmasi Cabut Rule'}
+                            {confirm.type === 'revoke' &&
+                                (confirm.rule.status === 'active'
+                                    ? 'Konfirmasi Cabut Rule'
+                                    : 'Konfirmasi Hapus Riwayat Rule')}
                             {confirm.type === 'unban' && 'Konfirmasi Unban IP'}
                             {confirm.type === 'lock' && 'Konfirmasi Kunci Access Control'}
                         </h3>
@@ -830,9 +848,11 @@ export default function AccessFirewallPanel({
                             {confirm.type === 'revoke' && (
                                 <>
                                     <p>
-                                        {confirm.needsApproval
-                                            ? 'Rule ini milik user lain sehingga membutuhkan approval Telegram:'
-                                            : 'Anda akan mencabut rule firewall berikut:'}
+                                        {confirm.rule.status !== 'active'
+                                            ? `Anda akan menghapus riwayat rule (${confirm.rule.status}) ini dari daftar:`
+                                            : confirm.needsApproval
+                                              ? 'Rule ini milik user lain sehingga membutuhkan approval Telegram:'
+                                              : 'Anda akan mencabut rule firewall berikut:'}
                                     </p>
                                     <ul className="space-y-1 rounded-lg bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
                                         <li>Server: {confirm.rule.server_label}</li>

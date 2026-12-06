@@ -63,6 +63,7 @@ pub struct AccessRuleItem {
     notes: Option<String>,
     created_at: Timestamp,
     can_revoke: bool,
+    can_delete: bool,
 }
 
 #[derive(Serialize)]
@@ -208,6 +209,7 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
                 .and_then(|id| user_map.get(&id).cloned())
                 .unwrap_or_else(|| ("System".to_owned(), "-".to_owned()));
             let can_revoke = r.status == "active" && (is_owner || r.created_by == Some(user.id));
+            let can_delete = r.status != "active" && (is_owner || r.created_by == Some(user.id));
             AccessRuleItem {
                 id: r.id,
                 server_id: r.server_id,
@@ -228,6 +230,7 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
                 notes: r.notes,
                 created_at: r.created_at,
                 can_revoke,
+                can_delete,
             }
         })
         .collect();
@@ -672,6 +675,37 @@ pub async fn destroy_rule(
     }
 
     let detected = detect_client_ip(&request);
+
+    if rule.status != "active" {
+        let rule_id = rule.id;
+        let rule_ip = rule.ip.clone();
+        let rule_port = rule.port;
+        let rule_status = rule.status.clone();
+        laravel::db::query!("DELETE FROM access_rules WHERE id = {rule_id}")
+            .delete()
+            .await?;
+
+        AuditLog::record(
+            Some(user.id),
+            "access.rule_deleted",
+            "access_rule",
+            Some(rule_id.to_string()),
+            Some(serde_json::json!({
+                "ip": rule_ip,
+                "port": rule_port,
+                "previous_status": rule_status,
+            })),
+            Some(detected.ip),
+        )
+        .await?;
+
+        session.flash(
+            "status",
+            format!("Riwayat rule {rule_ip}:{rule_port} ({rule_status}) berhasil dihapus."),
+        );
+        return Ok(Redirect::back());
+    }
+
     let server = Server::find(rule.server_id).await?.or_abort(404)?;
 
     if rule.created_by != Some(user.id) {
