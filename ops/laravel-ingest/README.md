@@ -6,7 +6,7 @@ Paket/modul PHP Laravel untuk mengirim event `login_success`, `login_failed`, da
 
 ```env
 JAGA_INGEST_ENABLED=false
-JAGA_INGEST_URL=https://server.izaldev.my.id/api/ingest/events
+JAGA_INGEST_URL=https://ingest.izaldev.my.id/api/ingest/events
 JAGA_INGEST_SERVER_ID=1
 JAGA_INGEST_SECRET=
 JAGA_INGEST_QUEUE=default
