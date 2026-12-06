@@ -8,7 +8,7 @@ use crate::models::{AuditLog, User};
 #[command("sentinel:seed-rbac")]
 async fn seed_rbac_command(console: &mut Console) -> laravel::Result<()> {
     seed_rbac().await?;
-    console.info("Seeded Hermes Sentinel roles, permissions, and menus.");
+    console.info("Seeded JagaServer roles, permissions, and menus.");
     Ok(())
 }
 

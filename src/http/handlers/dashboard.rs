@@ -3,7 +3,9 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
+use crate::geoip;
 use crate::models::{Alert, ProbeResult, RbacPolicy, Server, User};
+use crate::probes::ssh::{DbProcessSnapshot, ProcessSnapshot, SshAttackerIp};
 
 #[derive(Serialize)]
 struct FleetServerCard {
@@ -20,6 +22,14 @@ struct FleetServerCard {
     ram_total_mb: Option<u64>,
     disk_usage_pct: Option<f64>,
     fail2ban_active: Option<bool>,
+    fail2ban_currently_banned: Option<u64>,
+    fail2ban_total_banned: Option<u64>,
+    fail2ban_banned_ips: Vec<String>,
+    ssh_failed_recent: Option<u64>,
+    ssh_failed_sources: Vec<SshAttackerIp>,
+    ssh_accepted_sources: Vec<String>,
+    top_processes: Vec<ProcessSnapshot>,
+    db_processes: Vec<DbProcessSnapshot>,
     last_observed_at: Option<String>,
 }
 
@@ -28,6 +38,7 @@ struct TelemetryPoint {
     observed_at: String,
     cpu_load_1m: Option<f64>,
     ram_used_pct: Option<f64>,
+    ssh_failed_recent: Option<u64>,
     duration_ms: i32,
 }
 
@@ -99,6 +110,35 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         let fail2ban_active = latest_ssh
             .as_ref()
             .and_then(|p| p.metrics["fail2ban"]["active"].as_bool());
+        let fail2ban_currently_banned = latest_ssh
+            .as_ref()
+            .and_then(|p| p.metrics["fail2ban"]["currently_banned"].as_u64());
+        let fail2ban_total_banned = latest_ssh
+            .as_ref()
+            .and_then(|p| p.metrics["fail2ban"]["total_banned_since_start"].as_u64());
+        let fail2ban_banned_ips: Vec<String> = latest_ssh
+            .as_ref()
+            .and_then(|p| serde_json::from_value(p.metrics["fail2ban"]["banned_ips"].clone()).ok())
+            .unwrap_or_default();
+        let ssh_failed_recent = latest_ssh
+            .as_ref()
+            .and_then(|p| p.metrics["ssh_auth_summary"]["failed_recent"].as_u64());
+        let ssh_failed_sources: Vec<SshAttackerIp> = latest_ssh
+            .as_ref()
+            .and_then(|p| serde_json::from_value(p.metrics["ssh_auth_summary"]["failed_sources"].clone()).ok())
+            .unwrap_or_default();
+        let ssh_accepted_sources: Vec<String> = latest_ssh
+            .as_ref()
+            .and_then(|p| serde_json::from_value(p.metrics["ssh_auth_summary"]["accepted_sources"].clone()).ok())
+            .unwrap_or_default();
+        let top_processes: Vec<ProcessSnapshot> = latest_ssh
+            .as_ref()
+            .and_then(|p| serde_json::from_value(p.metrics["top_processes"].clone()).ok())
+            .unwrap_or_default();
+        let db_processes: Vec<DbProcessSnapshot> = latest_ssh
+            .as_ref()
+            .and_then(|p| serde_json::from_value(p.metrics["db_processes"].clone()).ok())
+            .unwrap_or_default();
 
         let in_maintenance = server.lifecycle_status == "maintenance" || server.has_active_maintenance_window().await?;
 
@@ -131,6 +171,14 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             ram_total_mb,
             disk_usage_pct,
             fail2ban_active,
+            fail2ban_currently_banned,
+            fail2ban_total_banned,
+            fail2ban_banned_ips,
+            ssh_failed_recent,
+            ssh_failed_sources,
+            ssh_accepted_sources,
+            top_processes,
+            db_processes,
             last_observed_at: latest_probe.map(|p| p.observed_at.to_string()),
         });
     }
@@ -155,6 +203,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
                 observed_at: p.observed_at.to_string(),
                 cpu_load_1m: p.metrics["load_avg"]["one"].as_f64(),
                 ram_used_pct,
+                ssh_failed_recent: p.metrics["ssh_auth_summary"]["failed_recent"].as_u64(),
                 duration_ms: p.duration_ms,
             }
         })
@@ -166,6 +215,14 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .filter(|a| a.severity == "critical" && a.state != "suppressed")
         .take(5)
         .collect();
+
+    let mut all_ips: Vec<String> = Vec::new();
+    for card in &fleet_cards {
+        all_ips.extend(card.fail2ban_banned_ips.iter().cloned());
+        all_ips.extend(card.ssh_accepted_sources.iter().cloned());
+        all_ips.extend(card.ssh_failed_sources.iter().map(|s| s.ip.clone()));
+    }
+    let ip_geo = geoip::resolve_many(all_ips).await;
 
     Ok(inertia::render(
         "Dashboard",
@@ -182,6 +239,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             criticalAlerts => critical_alerts,
             recentRecoveries => recent_recoveries,
             telemetryHistory => telemetry_history,
+            ipGeo => ip_geo,
         },
     ))
 }

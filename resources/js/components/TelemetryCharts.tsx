@@ -86,21 +86,39 @@ interface AreaTrendChartProps {
     title: string;
     subtitle?: string;
     values: number[];
+    labels?: string[];
     unit?: string;
-    color?: 'emerald' | 'sky' | 'amber';
+    color?: 'emerald' | 'sky' | 'amber' | 'rose';
     maxScale?: number;
+}
+
+function formatChartTime(raw: string): string {
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) {
+        return raw;
+    }
+    return parsed.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    });
 }
 
 const STROKE_COLORS = {
     emerald: '#10b981',
     sky: '#0ea5e9',
     amber: '#f59e0b',
+    rose: '#f43f5e',
 };
 
 export function AreaTrendChart({
     title,
     subtitle,
     values,
+    labels,
     unit = '',
     color = 'emerald',
     maxScale,
@@ -199,9 +217,21 @@ export function AreaTrendChart({
                         <path d={areaPath} fill={`url(#${gradId})`} />
                         <path d={linePath} fill="none" stroke={stroke} strokeWidth="2.2" strokeLinecap="round" />
                         {points.map((pt, i) => (
-                            <circle key={i} cx={pt.x} cy={pt.y} r={i === points.length - 1 ? 3.5 : 2} fill={stroke} />
+                            <circle key={i} cx={pt.x} cy={pt.y} r={i === points.length - 1 ? 3.5 : 2} fill={stroke}>
+                                <title>
+                                    {labels?.[i] ? `${formatChartTime(labels[i])} WIB — ` : ''}
+                                    {values[i]}
+                                    {unit}
+                                </title>
+                            </circle>
                         ))}
                     </svg>
+                )}
+                {labels && labels.length > 0 && values.length > 0 && (
+                    <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
+                        <span>{formatChartTime(labels[0])} WIB</span>
+                        {labels.length > 1 && <span>{formatChartTime(labels[labels.length - 1])} WIB</span>}
+                    </div>
                 )}
             </div>
         </div>
@@ -212,9 +242,10 @@ interface GaugeRingProps {
     label: string;
     percent: number | null;
     detail: string;
+    higherIsBetter?: boolean;
 }
 
-export function GaugeRing({ label, percent, detail }: GaugeRingProps) {
+export function GaugeRing({ label, percent, detail, higherIsBetter = false }: GaugeRingProps) {
     const safePct = percent !== null ? Math.min(Math.max(percent, 0), 100) : 0;
     const radius = 26;
     const circumference = 2 * Math.PI * radius;
@@ -223,11 +254,17 @@ export function GaugeRing({ label, percent, detail }: GaugeRingProps) {
     const strokeClass =
         percent === null
             ? 'text-slate-300 dark:text-slate-700'
-            : safePct >= 90
-              ? 'text-rose-500'
-              : safePct >= 75
-                ? 'text-amber-500'
-                : 'text-emerald-500';
+            : higherIsBetter
+              ? safePct >= 85
+                  ? 'text-emerald-500'
+                  : safePct >= 60
+                    ? 'text-amber-500'
+                    : 'text-rose-500'
+              : safePct >= 90
+                ? 'text-rose-500'
+                : safePct >= 75
+                  ? 'text-amber-500'
+                  : 'text-emerald-500';
 
     return (
         <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">

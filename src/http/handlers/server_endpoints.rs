@@ -1,5 +1,6 @@
 use laravel::auth::Authenticated;
-use laravel::model::create;
+use laravel::http::Request;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::ValidRequest;
 
@@ -51,6 +52,77 @@ pub async fn store(
             "endpoint_type": endpoint.endpoint_type,
             "host": endpoint.host,
             "port": endpoint.port,
+        })),
+        Some(ip),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn toggle(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    mut endpoint: Endpoint,
+    req: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(ServerPolicy::update, &server).await?;
+    if endpoint.server_id != server.id {
+        return Err(laravel::abort(404));
+    }
+
+    let ip = req.ip().to_string();
+    let next_enabled = !endpoint.enabled;
+    update!(endpoint {
+        enabled: next_enabled,
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "endpoint.toggled",
+        "endpoint",
+        Some(endpoint.id.to_string()),
+        Some(serde_json::json!({
+            "server_id": server.id,
+            "enabled": next_enabled,
+        })),
+        Some(ip),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    endpoint: Endpoint,
+    req: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(ServerPolicy::update, &server).await?;
+    if endpoint.server_id != server.id {
+        return Err(laravel::abort(404));
+    }
+
+    let ip = req.ip().to_string();
+    let endpoint_id = endpoint.id;
+    let endpoint_type = endpoint.endpoint_type.clone();
+    let host = endpoint.host.clone();
+    let port = endpoint.port;
+
+    Endpoint::query().filter(Endpoint::id.eq(endpoint_id)).delete().await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "endpoint.deleted",
+        "endpoint",
+        Some(endpoint_id.to_string()),
+        Some(serde_json::json!({
+            "server_id": server.id,
+            "endpoint_type": endpoint_type,
+            "host": host,
+            "port": port,
         })),
         Some(ip),
     )

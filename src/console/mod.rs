@@ -12,6 +12,4 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule.command("retention:prune").daily().without_overlapping();
-
-    schedule.command("retention:prune").daily().without_overlapping();
 }

@@ -75,7 +75,7 @@ export default function AlertShow({
                             <button
                                 type="button"
                                 onClick={resolveAlert}
-                                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                                className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-600"
                             >
                                 Resolve Administratively
                             </button>
@@ -88,7 +88,7 @@ export default function AlertShow({
                         <div className="text-xs text-slate-500 dark:text-slate-400">Server</div>
                         <div className="mt-1 text-sm font-medium text-slate-900 dark:text-white">
                             {server ? (
-                                <Link href={`/servers/${server.id}`} className="hover:text-emerald-300">
+                                <Link href={`/servers/${server.id}`} className="hover:text-sky-600 dark:hover:text-sky-300">
                                     {server.label}
                                 </Link>
                             ) : (

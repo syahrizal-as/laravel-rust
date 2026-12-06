@@ -63,12 +63,12 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder="Search label or host..."
-                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
                         />
                         <select
                             value={lifecycle}
                             onChange={(e) => setLifecycle(e.target.value)}
-                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
                         >
                             <option value="">All lifecycles</option>
                             <option value="active">Active</option>
@@ -88,7 +88,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                         <button
                             type="button"
                             onClick={() => setShowCreate((prev) => !prev)}
-                            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-500"
+                            className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-600"
                         >
                             {showCreate ? 'Cancel' : '+ Register Server'}
                         </button>
@@ -109,7 +109,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                                 required
                                 value={data.label}
                                 onChange={(e) => setData('label', e.target.value)}
-                                placeholder="Sumopod Syahrizaldev"
+                                placeholder="Prod Node A"
                                 className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
                             />
                             {errors.label && <p className="mt-1 text-xs text-rose-400">{errors.label}</p>}
@@ -192,7 +192,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                             <button
                                 type="submit"
                                 disabled={processing}
-                                className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                                className="rounded-lg bg-sky-500 px-5 py-2 text-sm font-semibold text-white hover:bg-sky-600 disabled:opacity-50"
                             >
                                 {processing ? 'Saving...' : 'Save Server'}
                             </button>
@@ -225,7 +225,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                                 servers.map((srv) => (
                                     <tr key={srv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                                         <td className="px-5 py-3.5 font-medium text-slate-900 dark:text-white">
-                                            <Link href={`/servers/${srv.id}`} className="hover:text-emerald-300">
+                                            <Link href={`/servers/${srv.id}`} className="hover:text-sky-600 dark:hover:text-sky-300">
                                                 {srv.label}
                                             </Link>
                                         </td>

@@ -118,7 +118,7 @@ export default function AlertsIndex({ alerts, servers, filters }: AlertsIndexPro
                                         <td className="px-5 py-3">
                                             <Link
                                                 href={`/alerts/${alert.id}`}
-                                                className="font-medium text-slate-900 dark:text-white hover:text-emerald-300"
+                                                className="font-medium text-slate-900 dark:text-white hover:text-sky-600 dark:hover:text-sky-300"
                                             >
                                                 {alert.title}
                                             </Link>

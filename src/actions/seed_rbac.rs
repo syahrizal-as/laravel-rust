@@ -99,6 +99,14 @@ const MENUS: &[(&str, &str, &str, &str, Option<&str>, i32)] = &[
         40,
     ),
     (
+        "Security Scanner",
+        "security_scanner.index",
+        "/admin/security-scanner",
+        "shield-alert",
+        Some("servers.view"),
+        45,
+    ),
+    (
         "Audit Logs",
         "audit_logs.index",
         "/audit-logs",

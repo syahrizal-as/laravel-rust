@@ -16,7 +16,9 @@ if [[ "$cmd" != "/usr/local/sbin/sentinel-collector snapshot" && "$cmd" != "/usr
 fi
 
 python3 - <<'PY'
+import glob
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -234,6 +236,150 @@ def get_firewall():
     }
 
 
+def get_domains():
+    domains = {}
+
+    def record_domain(name, enabled, source):
+        host = name.strip().rstrip(";").lower()
+        if not host or host in {"_", "localhost", "127.0.0.1", "::1"} or host.startswith("~") or host.startswith("$"):
+            return
+        if "." not in host:
+            return
+        prev = domains.get(host)
+        if prev is None or (enabled and not prev["enabled"]):
+            domains[host] = {"domain": host, "enabled": enabled, "source": source}
+
+    nginx_dirs = [
+        ("/etc/nginx/sites-enabled/*", True, "nginx"),
+        ("/etc/nginx/conf.d/*.conf", True, "nginx"),
+        ("/etc/nginx/sites-available/*", False, "nginx"),
+    ]
+    for pattern, enabled, source in nginx_dirs:
+        for path in sorted(glob.glob(pattern)):
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    for raw_line in f:
+                        line = raw_line.split("#", 1)[0].strip()
+                        m = re.match(r"server_name\s+([^;]+);?", line)
+                        if m:
+                            for token in m.group(1).split():
+                                record_domain(token, enabled, source)
+            except OSError:
+                continue
+
+    apache_dirs = [
+        ("/etc/apache2/sites-enabled/*.conf", True, "apache"),
+        ("/etc/apache2/sites-available/*.conf", False, "apache"),
+    ]
+    for pattern, enabled, source in apache_dirs:
+        for path in sorted(glob.glob(pattern)):
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    for raw_line in f:
+                        line = raw_line.split("#", 1)[0].strip()
+                        m = re.match(r"(?:ServerName|ServerAlias)\s+(.+)$", line, re.IGNORECASE)
+                        if m:
+                            for token in m.group(1).split():
+                                record_domain(token, enabled, source)
+            except OSError:
+                continue
+
+    caddy_files = ["/etc/caddy/Caddyfile"] + sorted(glob.glob("/etc/caddy/Caddyfile.d/*.caddy")) + sorted(glob.glob("/etc/caddy/conf.d/*.caddy"))
+    for path in caddy_files:
+        if not os.path.isfile(path):
+            continue
+        try:
+            brace_depth = 0
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                for raw_line in f:
+                    line = raw_line.split("#", 1)[0].strip()
+                    if not line:
+                        continue
+                    if brace_depth == 0 and not line.startswith("{") and not line.startswith("(") and not line.startswith("import "):
+                        header = line.split("{", 1)[0].strip()
+                        if header:
+                            for token in re.split(r"[\s,]+", header):
+                                host = re.sub(r"^https?://", "", token)
+                                host = host.split(":", 1)[0]
+                                record_domain(host, True, "caddy")
+                    brace_depth = max(0, brace_depth + line.count("{") - line.count("}"))
+        except OSError:
+            continue
+
+    return sorted(domains.values(), key=lambda d: (not d["enabled"], d["domain"]))
+
+
+def get_top_processes():
+    rc, out, _ = run(["ps", "-eo", "pid,user,comm,%cpu,%mem", "--sort=-%cpu", "--no-headers"])
+    if rc != 0:
+        return []
+    items = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5:
+            continue
+        pid_s, user_s, comm, cpu_s, mem_s = parts
+        if comm in {"ps", "sentinel-collector"}:
+            continue
+        try:
+            items.append({
+                "pid": int(pid_s),
+                "user": user_s,
+                "command": comm,
+                "cpu_percent": float(cpu_s),
+                "mem_percent": float(mem_s),
+            })
+        except ValueError:
+            continue
+        if len(items) >= 10:
+            break
+    return items
+
+
+def sanitize_sql(sql_text):
+    if not sql_text:
+        return None
+    cleaned = re.sub(r"'[^']*'", "'***'", sql_text.strip())
+    return cleaned[:200]
+
+
+def get_db_processes():
+    if not shutil.which("sudo"):
+        return []
+    rc, out, _ = run(["sudo", "-n", "/usr/local/sbin/sentinel-mysql-processlist"])
+    if rc != 0 or not out.strip():
+        return []
+    items = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 6:
+            continue
+        pid_s, user_s, db_s, cmd_s, time_s, state_s = parts[:6]
+        info_s = parts[6] if len(parts) > 6 else ""
+        if cmd_s == "Sleep":
+            continue
+        try:
+            items.append({
+                "id": int(pid_s),
+                "db_type": "mysql",
+                "user": user_s,
+                "db": None if db_s in {"", "NULL"} else db_s,
+                "command": cmd_s,
+                "time_seconds": int(time_s),
+                "state": None if state_s in {"", "NULL"} else state_s,
+                "info": sanitize_sql(None if info_s in {"", "NULL"} else info_s),
+            })
+        except ValueError:
+            continue
+        if len(items) >= 15:
+            break
+    return items
+
+
 services, failed_units = get_services_and_failed()
 
 snapshot = {
@@ -250,6 +396,9 @@ snapshot = {
     "ssh_auth_summary": get_ssh_auth_summary(),
     "listeners": get_listeners(),
     "firewall": get_firewall(),
+    "domains": get_domains(),
+    "top_processes": get_top_processes(),
+    "db_processes": get_db_processes(),
 }
 
 print(json.dumps(snapshot))

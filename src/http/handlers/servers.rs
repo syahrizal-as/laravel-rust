@@ -4,8 +4,12 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 
+use crate::geoip;
 use crate::http::handlers::server_probes::ensure_default_checks_for_server;
-use crate::models::{AuditLog, Endpoint, MaintenanceWindow, ProbeResult, Server, ServerPolicy, User};
+use crate::models::{
+    Alert, AuditLog, CheckDefinition, Endpoint, MaintenanceWindow, ProbeResult, Server, ServerCheck, ServerPolicy,
+    User,
+};
 
 #[laravel::query]
 pub struct ServerFilters {
@@ -32,6 +36,8 @@ pub struct NewServerInput {
     #[validate(required, one_of("ssh", "http_only"))]
     pub collector_type: String,
     pub secret_reference: Option<String>,
+    #[validate(min_value(1), max_value(65535))]
+    pub ssh_port: Option<i32>,
     #[serde(default)]
     pub public_domains: Vec<String>,
     #[serde(default)]
@@ -55,6 +61,8 @@ pub struct UpdateServerInput {
     #[validate(required, one_of("ssh", "http_only"))]
     pub collector_type: String,
     pub secret_reference: Option<String>,
+    #[validate(min_value(1), max_value(65535))]
+    pub ssh_port: Option<i32>,
     #[serde(default)]
     pub public_domains: Vec<String>,
     #[serde(default)]
@@ -121,8 +129,29 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
         .find(|p| p.metrics.get("memory").is_some() || p.metrics.get("load_avg").is_some())
         .cloned();
 
+    let open_alerts = Alert::query()
+        .filter(Alert::server_id.eq(server.id) & Alert::state.ne("resolved") & Alert::state.ne("suppressed"))
+        .order_by(Alert::last_seen_at.desc())
+        .get()
+        .await?;
+
     let can_manage = user.has_permission("servers.manage").await?;
     let can_manage_maintenance = user.has_permission("maintenance.manage").await?;
+    let ssh_port = get_ssh_port_for_server(&server).await?;
+
+    let mut all_ips: Vec<String> = vec![server.hostname.clone()];
+    if let Some(ref probe) = latest_ssh_probe {
+        if let Some(arr) = probe.metrics["fail2ban"]["banned_ips"].as_array() {
+            all_ips.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+        }
+        if let Some(arr) = probe.metrics["ssh_auth_summary"]["accepted_sources"].as_array() {
+            all_ips.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+        }
+        if let Some(arr) = probe.metrics["ssh_auth_summary"]["failed_sources"].as_array() {
+            all_ips.extend(arr.iter().filter_map(|v| v["ip"].as_str().map(str::to_owned)));
+        }
+    }
+    let ip_geo = geoip::resolve_many(all_ips).await;
 
     Ok(inertia::render(
         "Servers/Show",
@@ -132,6 +161,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
             maintenanceWindows => maintenance_windows,
             recentProbes => recent_probes,
             latestSshProbe => latest_ssh_probe,
+            openAlerts => open_alerts,
+            sshPort => ssh_port,
+            ipGeo => ip_geo,
             canManage => can_manage,
             canManageMaintenance => can_manage_maintenance,
         },
@@ -165,6 +197,9 @@ pub async fn store(
     .await?;
 
     ensure_default_checks_for_server(&server).await?;
+    if let Some(port) = input.ssh_port {
+        set_ssh_port_for_server(&server, port).await?;
+    }
 
     AuditLog::record(
         Some(user.id),
@@ -212,6 +247,11 @@ pub async fn update(
     })
     .await?;
 
+    if let Some(port) = input.ssh_port {
+        ensure_default_checks_for_server(&server).await?;
+        set_ssh_port_for_server(&server, port).await?;
+    }
+
     AuditLog::record(
         Some(user.id),
         "server.updated",
@@ -241,9 +281,52 @@ fn reject_raw_secret(secret_ref: &str) -> laravel::Result<()> {
     }
     if !trimmed.starts_with("file://") {
         invalid!(
-            secret_reference => "Secret reference must start with file:// (e.g. file:///Users/syahrizaldev/.ssh/id_ed25519)."
+            secret_reference => "Secret reference must start with file:// (e.g. file:///home/jagaserver/.ssh/id_ed25519)."
         );
     }
 
+    Ok(())
+}
+
+async fn find_check_by_code(server: &Server, code: &str) -> laravel::Result<Option<ServerCheck>> {
+    let Some(def) = CheckDefinition::query()
+        .filter(CheckDefinition::code.eq(code))
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+
+    ServerCheck::query()
+        .filter(ServerCheck::server_id.eq(server.id) & ServerCheck::check_definition_id.eq(def.id))
+        .first()
+        .await
+}
+
+async fn get_ssh_port_for_server(server: &Server) -> laravel::Result<i64> {
+    let port = find_check_by_code(server, "ssh_host_snapshot")
+        .await?
+        .and_then(|check| check.config.get("ssh_port").and_then(|v| v.as_i64()))
+        .unwrap_or(22);
+    Ok(port)
+}
+
+async fn set_ssh_port_for_server(server: &Server, port: i32) -> laravel::Result<()> {
+    if let Some(mut check) = find_check_by_code(server, "ssh_host_snapshot").await? {
+        let mut config = check.config.as_object().cloned().unwrap_or_default();
+        config.insert("ssh_port".to_owned(), serde_json::json!(port));
+        update!(check {
+            config: serde_json::Value::Object(config),
+        })
+        .await?;
+    }
+    if let Some(mut tcp_check) = find_check_by_code(server, "tcp_reachability").await? {
+        let mut config = tcp_check.config.as_object().cloned().unwrap_or_default();
+        config.insert("port".to_owned(), serde_json::json!(port));
+        update!(tcp_check {
+            config: serde_json::Value::Object(config),
+        })
+        .await?;
+    }
     Ok(())
 }

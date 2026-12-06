@@ -32,6 +32,16 @@ pub struct CollectorSnapshot {
     #[serde(default)]
     pub listeners: Vec<ListenerSnapshot>,
     pub firewall: Option<FirewallSnapshot>,
+    #[serde(default)]
+    pub domains: Vec<DomainSnapshot>,
+    #[serde(default)]
+    pub top_processes: Vec<ProcessSnapshot>,
+    #[serde(default)]
+    pub db_processes: Vec<DbProcessSnapshot>,
+    #[serde(default, skip_serializing)]
+    pub mysql_processlist: Vec<MysqlProcessItem>,
+    #[serde(default, skip_serializing)]
+    pub failed_sources: Vec<SshAttackerIp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +112,85 @@ pub struct FirewallSnapshot {
     pub exposed_db_ports: Vec<u16>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainSnapshot {
+    pub domain: String,
+    pub enabled: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessSnapshot {
+    pub pid: u32,
+    pub user: String,
+    pub command: String,
+    pub cpu_percent: f64,
+    pub mem_percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbProcessSnapshot {
+    pub id: u64,
+    pub db_type: String,
+    pub user: String,
+    pub db: Option<String>,
+    pub command: String,
+    pub time_seconds: u64,
+    pub state: Option<String>,
+    pub info: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MysqlProcessItem {
+    pub id: u64,
+    pub user: String,
+    pub db: Option<String>,
+    pub command: String,
+    pub time: u64,
+    pub state: Option<String>,
+    pub info: Option<String>,
+}
+
+fn mask_sql_literals(info: Option<String>) -> Option<String> {
+    let raw = info?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut in_quote = false;
+    let mut prev_escape = false;
+    for ch in trimmed.chars() {
+        if prev_escape {
+            prev_escape = false;
+            if !in_quote {
+                out.push(ch);
+            }
+            continue;
+        }
+        if ch == '\\' {
+            prev_escape = true;
+            if !in_quote {
+                out.push(ch);
+            }
+            continue;
+        }
+        if ch == '\'' {
+            if !in_quote {
+                in_quote = true;
+                out.push_str("'***'");
+            } else {
+                in_quote = false;
+            }
+            continue;
+        }
+        if !in_quote {
+            out.push(ch);
+        }
+    }
+    Some(out)
+}
+
 pub fn resolve_secret_key_path(secret_reference: Option<&str>) -> Result<String, ProbeOutcome> {
     let Some(reference) = secret_reference.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(collector_failure(
@@ -143,7 +232,7 @@ pub fn parse_collector_output(raw_stdout: &str, duration_ms: i32) -> ProbeOutcom
         );
     }
 
-    let snapshot: CollectorSnapshot = match serde_json::from_str(raw_stdout) {
+    let mut snapshot: CollectorSnapshot = match serde_json::from_str(raw_stdout) {
         Ok(parsed) => parsed,
         Err(err) => {
             return collector_failure(
@@ -154,6 +243,29 @@ pub fn parse_collector_output(raw_stdout: &str, duration_ms: i32) -> ProbeOutcom
             );
         }
     };
+
+    if let Some(ref mut auth) = snapshot.ssh_auth_summary {
+        if auth.failed_sources.is_empty() && !snapshot.failed_sources.is_empty() {
+            auth.failed_sources = snapshot.failed_sources.clone();
+        }
+    }
+
+    if snapshot.db_processes.is_empty() && !snapshot.mysql_processlist.is_empty() {
+        snapshot.db_processes = snapshot
+            .mysql_processlist
+            .iter()
+            .map(|item| DbProcessSnapshot {
+                id: item.id,
+                db_type: "mysql".to_owned(),
+                user: item.user.clone(),
+                db: item.db.clone(),
+                command: item.command.clone(),
+                time_seconds: item.time,
+                state: item.state.clone(),
+                info: mask_sql_literals(item.info.clone()),
+            })
+            .collect();
+    }
 
     let metrics = serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}));
 

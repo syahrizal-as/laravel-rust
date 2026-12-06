@@ -8,19 +8,97 @@ interface AppLayoutProps {
     children: ReactNode;
 }
 
-const ICON_BADGES: Record<string, string> = {
-    'layout-dashboard': 'DB',
-    server: 'SV',
-    'bell-ring': 'AL',
-    'file-bar-chart': 'RP',
-    'shield-check': 'AU',
-    'key-round': 'AC',
-};
+function MenuIcon({ icon }: { icon: string }) {
+    const svgProps = {
+        className: 'h-4 w-4 shrink-0',
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 2,
+        strokeLinecap: 'round' as const,
+        strokeLinejoin: 'round' as const,
+        'aria-hidden': true,
+    };
 
-function MenuBadge({ icon }: { icon: string }) {
+    switch (icon) {
+        case 'layout-dashboard':
+            return (
+                <svg {...svgProps}>
+                    <rect width="7" height="9" x="3" y="3" rx="1" />
+                    <rect width="7" height="5" x="14" y="3" rx="1" />
+                    <rect width="7" height="9" x="14" y="12" rx="1" />
+                    <rect width="7" height="5" x="3" y="16" rx="1" />
+                </svg>
+            );
+        case 'server':
+            return (
+                <svg {...svgProps}>
+                    <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+                    <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+                    <line x1="6" x2="6.01" y1="6" y2="6" />
+                    <line x1="6" x2="6.01" y1="18" y2="18" />
+                </svg>
+            );
+        case 'bell-ring':
+            return (
+                <svg {...svgProps}>
+                    <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                    <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+                    <path d="M4 2C2.8 3.7 2 5.7 2 8" />
+                    <path d="M22 8c0-2.3-.8-4.3-2-6" />
+                </svg>
+            );
+        case 'file-bar-chart':
+            return (
+                <svg {...svgProps}>
+                    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+                    <path d="M8 18v-2" />
+                    <path d="M12 18v-4" />
+                    <path d="M16 18v-6" />
+                </svg>
+            );
+        case 'shield-check':
+            return (
+                <svg {...svgProps}>
+                    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                    <path d="m9 12 2 2 4-4" />
+                </svg>
+            );
+        case 'shield-alert':
+            return (
+                <svg {...svgProps}>
+                    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                    <path d="M12 8v4" />
+                    <path d="M12 16h.01" />
+                </svg>
+            );
+        case 'key-round':
+            return (
+                <svg {...svgProps}>
+                    <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+                    <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+                </svg>
+            );
+        default:
+            return (
+                <svg {...svgProps}>
+                    <circle cx="12" cy="12" r="3" />
+                </svg>
+            );
+    }
+}
+
+function MenuBadge({ icon, active }: { icon: string; active?: boolean }) {
     return (
-        <span className="inline-flex h-6 w-6 items-center justify-center rounded bg-slate-200 font-mono text-[10px] font-semibold text-emerald-700 dark:bg-slate-800 dark:text-emerald-400">
-            {ICON_BADGES[icon] ?? '•'}
+        <span
+            className={`inline-flex h-6 w-6 items-center justify-center rounded ${
+                active
+                    ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300'
+                    : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+            }`}
+        >
+            <MenuIcon icon={icon} />
         </span>
     );
 }
@@ -43,13 +121,13 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                     <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
                         <div>
                             <div className="text-sm font-semibold tracking-wide text-slate-900 dark:text-white">
-                                Hermes Sentinel
+                                JagaServer
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                 Read-Only Observability
                             </div>
                         </div>
-                        <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                        <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300">
                             WIB
                         </span>
                     </div>
@@ -66,11 +144,11 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                                     href={item.href}
                                     className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
                                         active
-                                            ? 'bg-emerald-500/15 text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300'
+                                            ? 'bg-sky-500/15 text-sky-700 ring-1 ring-sky-500/30 dark:text-sky-300'
                                             : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
                                     }`}
                                 >
-                                    <MenuBadge icon={item.icon} />
+                                    <MenuBadge icon={item.icon} active={active} />
                                     <span>{item.title}</span>
                                 </Link>
                             );

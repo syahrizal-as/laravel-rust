@@ -3,11 +3,12 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     access_control, alert_acknowledgements, alert_resolutions, alerts, audit_logs, auth, dashboard, health, reports,
-    server_endpoints, server_maintenance, server_probes, servers, welcome,
+    security_scanner, server_endpoints, server_maintenance, server_probes, servers, welcome,
 };
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
+    route.get("/security-posture", security_scanner::show_public);
     route.get("/health/live", health::live);
     route.get("/health/ready", health::ready);
 
@@ -26,6 +27,8 @@ pub fn routes(route: &mut Router) {
         route.get("/servers/{server}", servers::show);
         route.patch("/servers/{server}", servers::update);
         route.post("/servers/{server}/endpoints", server_endpoints::store);
+        route.patch("/servers/{server}/endpoints/{endpoint}/toggle", server_endpoints::toggle);
+        route.delete("/servers/{server}/endpoints/{endpoint}", server_endpoints::destroy);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/probe", server_probes::store);
 
@@ -35,10 +38,15 @@ pub fn routes(route: &mut Router) {
         route.post("/alerts/{alert}/resolve", alert_resolutions::store);
 
         route.get("/reports/weekly", reports::weekly);
+        route.get("/admin/security-scanner", security_scanner::index);
+        route.post("/admin/security-scanner/scan", security_scanner::scan);
         route.get("/audit-logs", audit_logs::index);
 
         route.get("/access-control", access_control::index);
         route.post("/access-control/role-permissions", access_control::toggle_permission);
+        route.post("/access-control/users", access_control::store_user);
+        route.patch("/access-control/users/{user}", access_control::update_user);
+        route.delete("/access-control/users/{user}", access_control::destroy_user);
     });
 
     route.fallback(async || laravel::abort(404));

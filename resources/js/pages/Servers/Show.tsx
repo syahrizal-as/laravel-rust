@@ -1,8 +1,9 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
+import { IpGeoBadge, type IpGeoMap } from '../../components/IpGeoBadge';
 import { AreaTrendChart, GaugeRing, LiveRefreshBar } from '../../components/TelemetryCharts';
 import AppLayout from '../../layouts/AppLayout';
-import type { EndpointItem, MaintenanceWindowItem, ServerItem } from '../../types';
+import type { AlertItem, EndpointItem, MaintenanceWindowItem, ServerItem } from '../../types';
 
 interface ProbeResultItem {
     id: number;
@@ -28,6 +29,18 @@ interface ProbeResultItem {
             accepted_sources: string[];
         } | null;
         firewall?: { active: boolean; default_incoming: string; exposed_db_ports: number[] } | null;
+        domains?: { domain: string; enabled: boolean; source: string }[];
+        top_processes?: { pid: number; user: string; command: string; cpu_percent: number; mem_percent: number }[];
+        db_processes?: {
+            id: number;
+            db_type: string;
+            user: string;
+            db: string | null;
+            command: string;
+            time_seconds: number;
+            state: string | null;
+            info: string | null;
+        }[];
         [key: string]: unknown;
     };
     sanitized_evidence: Record<string, unknown>;
@@ -40,11 +53,46 @@ interface ServerShowProps {
     maintenanceWindows: MaintenanceWindowItem[];
     recentProbes: ProbeResultItem[];
     latestSshProbe: ProbeResultItem | null;
+    openAlerts?: AlertItem[];
+    sshPort?: number;
+    ipGeo?: IpGeoMap;
     canManage: boolean;
     canManageMaintenance: boolean;
 }
 
 type TabKey = 'overview' | 'resources' | 'security' | 'checks' | 'endpoints' | 'maintenance' | 'config';
+
+function formatObservedWib(raw: string | null | undefined): string {
+    if (!raw) return 'N/A';
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    return `${parsed.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+    })} WIB`;
+}
+
+const TAB_DESCRIPTIONS: Record<TabKey, string> = {
+    overview:
+        'Summary of server health, CPU/RAM/disk gauges, host/network info, SSH & Fail2ban IP overview, and systemd services.',
+    resources:
+        'Detailed CPU load averages, available vs total memory, uptime, and historical CPU/RAM utilization charts.',
+    security:
+        'Security posture including Fail2ban jail status & banned IPs, UFW firewall rules, and SSH failed vs accepted source IPs.',
+    checks:
+        'Recent probe execution log showing status, reason codes, duration, sanitized evidence, and observation timestamps.',
+    endpoints:
+        'HTTP, HTTPS, TLS, and TCP service endpoints attached to this server for availability and port/certificate checks.',
+    maintenance:
+        'Scheduled maintenance windows to mark the host in maintenance mode and suppress non-critical alerts.',
+    config:
+        'Server lifecycle status and SSH collector private key reference (file:// path) used by monitoring workers.',
+};
 
 export default function ServerShow({
     server,
@@ -52,6 +100,9 @@ export default function ServerShow({
     maintenanceWindows,
     recentProbes,
     latestSshProbe,
+    openAlerts = [],
+    sshPort = 22,
+    ipGeo = {},
     canManage,
     canManageMaintenance,
 }: ServerShowProps) {
@@ -82,6 +133,7 @@ export default function ServerShow({
         owner_team: server.owner_team ?? '',
         collector_type: server.collector_type,
         secret_reference: server.secret_reference ?? '',
+        ssh_port: sshPort,
         public_domains: server.public_domains,
         tags: server.tags,
     });
@@ -104,6 +156,14 @@ export default function ServerShow({
             preserveScroll: true,
             onSuccess: () => endpointForm.reset('path'),
         });
+    };
+
+    const toggleEndpoint = (endpointId: number) => {
+        router.patch(`/servers/${server.id}/endpoints/${endpointId}/toggle`, {}, { preserveScroll: true });
+    };
+
+    const deleteEndpoint = (endpointId: number) => {
+        router.delete(`/servers/${server.id}/endpoints/${endpointId}`, { preserveScroll: true });
     };
 
     const submitMaintenance = (e: FormEvent) => {
@@ -129,16 +189,111 @@ export default function ServerShow({
     const fail2ban = latestSshProbe?.metrics.fail2ban ?? null;
     const firewall = latestSshProbe?.metrics.firewall ?? null;
     const sshAuth = latestSshProbe?.metrics.ssh_auth_summary ?? null;
+    const discoveredDomains = latestSshProbe?.metrics.domains ?? [];
+    const topProcesses = latestSshProbe?.metrics.top_processes ?? [];
+    const dbProcesses = latestSshProbe?.metrics.db_processes ?? [];
+
+    const criticalReasons: string[] = [];
+    const warningReasons: string[] = [];
+
+    if (latestAny && latestAny.status !== 'success') {
+        criticalReasons.push(`Last probe ${latestAny.status.toUpperCase()} (${latestAny.reason_code ?? 'check failed'})`);
+    }
+    for (const alert of openAlerts) {
+        if (alert.severity === 'critical') {
+            criticalReasons.push(`Alert: ${alert.title}`);
+        } else {
+            warningReasons.push(`Alert: ${alert.title}`);
+        }
+    }
+    for (const svc of services) {
+        if (!svc.active) {
+            criticalReasons.push(`Service ${svc.name} is ${svc.sub_state}`);
+        }
+    }
+    if (memUsedPct !== null) {
+        if (memUsedPct >= 90) criticalReasons.push(`RAM critical (${memUsedPct.toFixed(1)}% used)`);
+        else if (memUsedPct >= 75) warningReasons.push(`RAM elevated (${memUsedPct.toFixed(1)}% used)`);
+    }
+    if (rootDisk) {
+        if (rootDisk.usage_percent >= 90) criticalReasons.push(`Root disk critical (${rootDisk.usage_percent}% used)`);
+        else if (rootDisk.usage_percent >= 75) warningReasons.push(`Root disk elevated (${rootDisk.usage_percent}% used)`);
+    }
+    if (fail2ban && !fail2ban.active) {
+        warningReasons.push('Fail2ban service is inactive');
+    }
+    if (firewall && !firewall.active) {
+        warningReasons.push('UFW firewall is inactive');
+    }
+    if (firewall && firewall.exposed_db_ports.length > 0) {
+        criticalReasons.push(`Database port(s) exposed: ${firewall.exposed_db_ports.join(', ')}`);
+    }
+    if (sshAuth && sshAuth.failed_recent >= 25) {
+        warningReasons.push(`High recent SSH failed attempts (${sshAuth.failed_recent})`);
+    }
+
+    const verdict =
+        server.lifecycle_status === 'maintenance'
+            ? {
+                  label: 'MAINTENANCE',
+                  title: 'Server dalam mode maintenance',
+                  style: 'border-sky-500/30 bg-sky-500/10 text-sky-800 dark:text-sky-200',
+                  badge: 'bg-sky-500/20 text-sky-700 dark:text-sky-300',
+                  reasons: ['Notifikasi alert non-kritis ditekan selama maintenance.'],
+              }
+            : !latestAny
+              ? {
+                    label: 'NO TELEMETRY',
+                    title: 'Belum ada data probe',
+                    style: 'border-slate-300 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300',
+                    badge: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+                    reasons: ['Klik "Test Connection / Run Probe" untuk mengambil snapshot pertama.'],
+                }
+              : criticalReasons.length > 0
+                ? {
+                      label: 'ACTION REQUIRED',
+                      title: 'Perlu Tindakan Segera',
+                      style: 'border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-200',
+                      badge: 'bg-rose-500/20 text-rose-700 dark:text-rose-300',
+                      reasons: [...criticalReasons, ...warningReasons],
+                  }
+                : warningReasons.length > 0
+                  ? {
+                        label: 'WARNING',
+                        title: 'Perlu Perhatian',
+                        style: 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200',
+                        badge: 'bg-amber-500/20 text-amber-700 dark:text-amber-300',
+                        reasons: warningReasons,
+                    }
+                  : {
+                        label: 'HEALTHY',
+                        title: 'Server Sehat & Normal',
+                        style: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200',
+                        badge: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300',
+                        reasons: ['Semua probe sukses, resource normal, tidak ada alert terbuka.'],
+                    };
 
     const sshHistory = [...recentProbes].reverse().filter((p) => p.metrics.load_avg || p.metrics.memory);
-    const cpuSeries = sshHistory.map((p) => p.metrics.load_avg?.one).filter((v): v is number => v !== undefined);
-    const ramSeries = sshHistory
-        .map((p) => {
-            const m = p.metrics.memory;
-            if (!m || m.total_mb === 0) return null;
-            return ((m.total_mb - m.available_mb) / m.total_mb) * 100;
-        })
-        .filter((v): v is number => v !== null);
+    const cpuPoints = sshHistory.filter((p) => p.metrics.load_avg?.one !== undefined);
+    const cpuSeries = cpuPoints.map((p) => p.metrics.load_avg!.one);
+    const cpuLabels = cpuPoints.map((p) => p.observed_at);
+
+    const ramPoints = sshHistory.filter((p) => p.metrics.memory && p.metrics.memory.total_mb > 0);
+    const ramSeries = ramPoints.map(
+        (p) => ((p.metrics.memory!.total_mb - p.metrics.memory!.available_mb) / p.metrics.memory!.total_mb) * 100,
+    );
+    const ramLabels = ramPoints.map((p) => p.observed_at);
+
+    const failedAttemptPoints = sshHistory.filter((p) => p.metrics.ssh_auth_summary?.failed_recent !== undefined);
+    const failedAttemptsSeries = failedAttemptPoints.map((p) => p.metrics.ssh_auth_summary!.failed_recent);
+    const failedAttemptsLabels = failedAttemptPoints.map((p) => p.observed_at);
+
+    const bannedIpPoints = sshHistory.filter((p) => p.metrics.fail2ban?.currently_banned !== undefined);
+    const bannedIpsSeries = bannedIpPoints.map((p) => p.metrics.fail2ban!.currently_banned);
+    const bannedIpsLabels = bannedIpPoints.map((p) => p.observed_at);
+    const securityTimeline = recentProbes.filter(
+        (p) => p.metrics.ssh_auth_summary !== undefined || p.metrics.fail2ban !== undefined,
+    );
 
     return (
         <AppLayout title={`Server: ${server.label}`}>
@@ -160,7 +315,7 @@ export default function ServerShow({
                                 type="button"
                                 onClick={runProbeNow}
                                 disabled={probing}
-                                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                                className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-600 disabled:opacity-50"
                             >
                                 {probing ? 'Running Probe...' : 'Test Connection / Run Probe'}
                             </button>
@@ -169,6 +324,30 @@ export default function ServerShow({
                 </div>
 
                 <LiveRefreshBar intervalSeconds={10} label={`Live Node Telemetry (${server.hostname})`} />
+
+                <div className={`rounded-xl border px-5 py-4 ${verdict.style}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                            <span className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold ${verdict.badge}`}>
+                                {verdict.label}
+                            </span>
+                            <span className="text-sm font-semibold">{verdict.title}</span>
+                        </div>
+                        {openAlerts.length > 0 && (
+                            <Link
+                                href={`/alerts/${openAlerts[0].id}`}
+                                className="font-mono text-xs font-semibold underline"
+                            >
+                                {openAlerts.length} open alert(s) →
+                            </Link>
+                        )}
+                    </div>
+                    <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs opacity-90">
+                        {verdict.reasons.map((reason, idx) => (
+                            <li key={idx}>{reason}</li>
+                        ))}
+                    </ul>
+                </div>
 
                 <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
                     {(
@@ -186,9 +365,10 @@ export default function ServerShow({
                             key={key}
                             type="button"
                             onClick={() => setTab(key)}
+                            title={TAB_DESCRIPTIONS[key]}
                             className={`rounded-lg px-3.5 py-1.5 text-xs font-medium capitalize transition ${
                                 tab === key
-                                    ? 'bg-emerald-500/15 text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300'
+                                    ? 'bg-sky-500/15 text-sky-700 ring-1 ring-sky-500/30 dark:text-sky-300'
                                     : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
                             }`}
                         >
@@ -196,6 +376,11 @@ export default function ServerShow({
                         </button>
                     ))}
                 </div>
+
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
+                    <span className="font-semibold capitalize text-slate-800 dark:text-slate-200">{tab}:</span>{' '}
+                    {TAB_DESCRIPTIONS[tab]}
+                </p>
 
                 {tab === 'overview' && (
                     <div className="space-y-6">
@@ -248,16 +433,200 @@ export default function ServerShow({
                                 title="CPU Load (1m) Trend"
                                 subtitle="Collected by SSH read-only probe"
                                 values={cpuSeries}
+                                labels={cpuLabels}
                                 color="emerald"
                             />
                             <AreaTrendChart
                                 title="Memory Usage (%) Trend"
                                 subtitle="Used RAM percentage over recent checks"
                                 values={ramSeries}
+                                labels={ramLabels}
                                 unit="%"
                                 color="sky"
                                 maxScale={100}
                             />
+                            <AreaTrendChart
+                                title="Failed SSH Attempts Trend"
+                                subtitle="Recent failed SSH attempts per probe snapshot"
+                                values={failedAttemptsSeries}
+                                labels={failedAttemptsLabels}
+                                color="amber"
+                            />
+                            <AreaTrendChart
+                                title="Fail2ban Active Bans Trend"
+                                subtitle="Currently banned IPs per probe snapshot"
+                                values={bannedIpsSeries}
+                                labels={bannedIpsLabels}
+                                color="rose"
+                            />
+                        </div>
+
+                        <div className="grid gap-6 lg:grid-cols-2">
+                            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+                                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                        Host & Network Details
+                                    </h2>
+                                    <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                                        {server.provider} · {server.environment}
+                                    </span>
+                                </div>
+                                <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                                    <div>
+                                        <dt className="text-slate-500 dark:text-slate-400">Hostname / IP</dt>
+                                        <dd className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono font-semibold text-slate-900 dark:text-white">
+                                            <span>{server.hostname}</span>
+                                            <IpGeoBadge geo={ipGeo[server.hostname]} showCountryName />
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt className="text-slate-500 dark:text-slate-400">Collector</dt>
+                                        <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                            {server.collector_type}
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt className="text-slate-500 dark:text-slate-400">Owner Team</dt>
+                                        <dd className="mt-0.5 text-slate-800 dark:text-slate-200">
+                                            {server.owner_team || 'Unassigned'}
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt className="text-slate-500 dark:text-slate-400">Timezone</dt>
+                                        <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                            {server.timezone}
+                                        </dd>
+                                    </div>
+                                    {server.public_domains.length > 0 && (
+                                        <div className="col-span-2">
+                                            <dt className="text-slate-500 dark:text-slate-400">Public Domains (Configured)</dt>
+                                            <dd className="mt-1 flex flex-wrap gap-1.5">
+                                                {server.public_domains.map((domain) => (
+                                                    <span
+                                                        key={domain}
+                                                        className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                                    >
+                                                        {domain}
+                                                    </span>
+                                                ))}
+                                            </dd>
+                                        </div>
+                                    )}
+                                    <div className="col-span-2">
+                                        <dt className="text-slate-500 dark:text-slate-400">
+                                            Discovered Server Domains ({discoveredDomains.length})
+                                        </dt>
+                                        <dd className="mt-1 flex flex-wrap gap-1.5">
+                                            {discoveredDomains.length > 0 ? (
+                                                discoveredDomains.map((item) => (
+                                                    <span
+                                                        key={item.domain}
+                                                        className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                                                            item.enabled
+                                                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                                                : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                                        }`}
+                                                        title={`${item.source} (${item.enabled ? 'sites-enabled' : 'sites-available'})`}
+                                                    >
+                                                        {item.domain}
+                                                        {!item.enabled ? ' (disabled)' : ''}
+                                                    </span>
+                                                ))
+                                            ) : (
+                                                <span className="text-slate-400">
+                                                    None discovered (update remote collector to scan Nginx/Apache)
+                                                </span>
+                                            )}
+                                        </dd>
+                                    </div>
+                                </dl>
+                            </section>
+
+                            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+                                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                        SSH & Fail2ban IP Summary
+                                    </h2>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('security')}
+                                        className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                                    >
+                                        Full Security Tab →
+                                    </button>
+                                </div>
+                                <div className="mt-4 space-y-3 text-xs">
+                                    <div>
+                                        <div className="text-slate-500 dark:text-slate-400">
+                                            Accepted SSH IPs ({sshAuth?.accepted_sources.length ?? 0})
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
+                                            {sshAuth && sshAuth.accepted_sources.length > 0 ? (
+                                                sshAuth.accepted_sources.map((ip) => (
+                                                    <span
+                                                        key={ip}
+                                                        className="inline-flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+                                                    >
+                                                        <span>{ip}</span>
+                                                        <IpGeoBadge geo={ipGeo[ip]} />
+                                                    </span>
+                                                ))
+                                            ) : (
+                                                <span className="text-slate-400">None recorded</span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <div className="text-slate-500 dark:text-slate-400">
+                                            Fail2ban Banned IPs ({fail2ban?.currently_banned ?? 0} active ·{' '}
+                                            {fail2ban?.total_banned_since_start ?? 0} total)
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
+                                            {fail2ban?.banned_ips && fail2ban.banned_ips.length > 0 ? (
+                                                fail2ban.banned_ips.map((ip) => (
+                                                    <span
+                                                        key={ip}
+                                                        className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
+                                                    >
+                                                        <span>{ip}</span>
+                                                        <IpGeoBadge geo={ipGeo[ip]} />
+                                                    </span>
+                                                ))
+                                            ) : (
+                                                <span className="text-slate-400">None currently banned</span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <div className="text-slate-500 dark:text-slate-400">
+                                            Recent Failed SSH Attempts ({sshAuth?.failed_recent ?? 0})
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
+                                            {sshAuth?.failed_sources && sshAuth.failed_sources.length > 0 ? (
+                                                sshAuth.failed_sources.map((src) => (
+                                                    <span
+                                                        key={src.ip}
+                                                        className="inline-flex items-center gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
+                                                    >
+                                                        <span>
+                                                            {src.ip} ({src.attempts}x)
+                                                        </span>
+                                                        <IpGeoBadge geo={ipGeo[src.ip]} />
+                                                    </span>
+                                                ))
+                                            ) : (
+                                                <span className="text-slate-400">
+                                                    {sshAuth && sshAuth.failed_recent > 0
+                                                        ? 'Per-IP breakdown not in snapshot (update remote collector)'
+                                                        : 'None'}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
                         </div>
 
                         {services.length > 0 && (
@@ -282,6 +651,68 @@ export default function ServerShow({
                                             />
                                         </div>
                                     ))}
+                                </div>
+                            </section>
+                        )}
+
+                        {topProcesses.length > 0 && (
+                            <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                                    <div>
+                                        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                            Top Processes (CPU & RAM)
+                                        </h2>
+                                        <p className="font-mono text-[11px] text-slate-400">
+                                            Snapshot: {formatObservedWib(latestSshProbe?.observed_at)}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('resources')}
+                                        className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                                    >
+                                        Full Resources Tab →
+                                    </button>
+                                </div>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-xs">
+                                        <thead>
+                                            <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                                <th className="px-5 py-2.5">PID</th>
+                                                <th className="px-5 py-2.5">Command</th>
+                                                <th className="px-5 py-2.5">User</th>
+                                                <th className="px-5 py-2.5 text-right">CPU %</th>
+                                                <th className="px-5 py-2.5 text-right">RAM %</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-200 font-mono dark:divide-slate-800/70">
+                                            {topProcesses.slice(0, 5).map((proc) => (
+                                                <tr key={`${proc.pid}-${proc.command}`}>
+                                                    <td className="px-5 py-2 text-slate-400">{proc.pid}</td>
+                                                    <td className="px-5 py-2 font-semibold text-slate-900 dark:text-white">
+                                                        {proc.command}
+                                                    </td>
+                                                    <td className="px-5 py-2 text-slate-500 dark:text-slate-400">
+                                                        {proc.user}
+                                                    </td>
+                                                    <td
+                                                        className={`px-5 py-2 text-right font-semibold ${
+                                                            proc.cpu_percent >= 50
+                                                                ? 'text-rose-600 dark:text-rose-400'
+                                                                : proc.cpu_percent >= 20
+                                                                  ? 'text-amber-600 dark:text-amber-300'
+                                                                  : 'text-slate-700 dark:text-slate-200'
+                                                        }`}
+                                                    >
+                                                        {proc.cpu_percent.toFixed(1)}%
+                                                    </td>
+                                                    <td className="px-5 py-2 text-right text-slate-600 dark:text-slate-300">
+                                                        {proc.mem_percent.toFixed(1)}%
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
                                 </div>
                             </section>
                         )}
@@ -325,95 +756,478 @@ export default function ServerShow({
                                 </div>
 
                                 <div className="grid gap-6 lg:grid-cols-2">
-                                    <AreaTrendChart title="CPU Load (1m) History" values={cpuSeries} color="emerald" />
+                                    <AreaTrendChart
+                                        title="CPU Load (1m) History"
+                                        values={cpuSeries}
+                                        labels={cpuLabels}
+                                        color="emerald"
+                                    />
                                     <AreaTrendChart
                                         title="RAM Usage (%) History"
                                         values={ramSeries}
+                                        labels={ramLabels}
                                         unit="%"
                                         color="sky"
                                         maxScale={100}
                                     />
                                 </div>
+
+                                <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                                        <div>
+                                            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                                Top Processes (Heavy CPU / RAM)
+                                            </h3>
+                                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                Sorted by CPU utilization · Snapshot:{' '}
+                                                <span className="font-mono">{formatObservedWib(latestSshProbe.observed_at)}</span>
+                                            </p>
+                                        </div>
+                                        <span className="font-mono text-xs text-slate-400">
+                                            {topProcesses.length} processes
+                                        </span>
+                                    </div>
+                                    {topProcesses.length === 0 ? (
+                                        <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                                            No process data in this snapshot yet. Update remote{' '}
+                                            <code>/usr/local/sbin/sentinel-collector</code> from{' '}
+                                            <code>ops/collector/sentinel-collector</code> and run a fresh probe.
+                                        </div>
+                                    ) : (
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-left text-xs">
+                                                <thead>
+                                                    <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                                        <th className="px-5 py-2.5">PID</th>
+                                                        <th className="px-5 py-2.5">Command</th>
+                                                        <th className="px-5 py-2.5">User</th>
+                                                        <th className="px-5 py-2.5 text-right">CPU %</th>
+                                                        <th className="px-5 py-2.5 text-right">RAM %</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-200 font-mono dark:divide-slate-800/70">
+                                                    {topProcesses.map((proc) => (
+                                                        <tr
+                                                            key={`${proc.pid}-${proc.command}`}
+                                                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                                        >
+                                                            <td className="px-5 py-2.5 text-slate-400">{proc.pid}</td>
+                                                            <td className="px-5 py-2.5 font-semibold text-slate-900 dark:text-white">
+                                                                {proc.command}
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400">
+                                                                {proc.user}
+                                                            </td>
+                                                            <td
+                                                                className={`px-5 py-2.5 text-right font-semibold ${
+                                                                    proc.cpu_percent >= 50
+                                                                        ? 'text-rose-600 dark:text-rose-400'
+                                                                        : proc.cpu_percent >= 20
+                                                                          ? 'text-amber-600 dark:text-amber-300'
+                                                                          : 'text-slate-700 dark:text-slate-200'
+                                                                }`}
+                                                            >
+                                                                {proc.cpu_percent.toFixed(1)}%
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-right text-slate-600 dark:text-slate-300">
+                                                                {proc.mem_percent.toFixed(1)}%
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </section>
+
+                                <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                                        <div>
+                                            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                                Active DB Queries (SHOW PROCESSLIST)
+                                            </h3>
+                                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                Non-sleep database queries with sanitized literals · Snapshot:{' '}
+                                                <span className="font-mono">{formatObservedWib(latestSshProbe.observed_at)}</span>
+                                            </p>
+                                        </div>
+                                        <span className="font-mono text-xs text-slate-400">
+                                            {dbProcesses.length} active
+                                        </span>
+                                    </div>
+                                    {dbProcesses.length === 0 ? (
+                                        <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                                            No active DB queries recorded in this snapshot (or{' '}
+                                            <code>/usr/local/sbin/sentinel-mysql-processlist</code> is not configured).
+                                        </div>
+                                    ) : (
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-left text-xs">
+                                                <thead>
+                                                    <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                                        <th className="px-5 py-2.5">ID</th>
+                                                        <th className="px-5 py-2.5">DB</th>
+                                                        <th className="px-5 py-2.5">User</th>
+                                                        <th className="px-5 py-2.5">Command</th>
+                                                        <th className="px-5 py-2.5 text-right">Time</th>
+                                                        <th className="px-5 py-2.5">State</th>
+                                                        <th className="px-5 py-2.5">Query</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-200 font-mono dark:divide-slate-800/70">
+                                                    {dbProcesses.map((q) => (
+                                                        <tr key={q.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                            <td className="px-5 py-2.5 text-slate-400">{q.id}</td>
+                                                            <td className="px-5 py-2.5 text-slate-900 dark:text-white">
+                                                                {q.db ?? '—'}
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400">
+                                                                {q.user}
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-slate-600 dark:text-slate-300">
+                                                                {q.command}
+                                                            </td>
+                                                            <td
+                                                                className={`px-5 py-2.5 text-right font-semibold ${
+                                                                    q.command === 'Daemon'
+                                                                        ? 'text-slate-400'
+                                                                        : q.time_seconds >= 10
+                                                                          ? 'text-rose-600 dark:text-rose-400'
+                                                                          : q.time_seconds >= 3
+                                                                            ? 'text-amber-600 dark:text-amber-300'
+                                                                            : 'text-slate-700 dark:text-slate-200'
+                                                                }`}
+                                                            >
+                                                                {q.time_seconds}s
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400">
+                                                                {q.state ?? '—'}
+                                                            </td>
+                                                            <td className="max-w-md truncate px-5 py-2.5 text-slate-700 dark:text-slate-200">
+                                                                {q.info ?? '—'}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </section>
                             </>
                         )}
                     </div>
                 )}
 
-                {tab === 'security' && (
-                    <div className="grid gap-4 md:grid-cols-3">
-                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                            <div className="text-xs text-slate-500 dark:text-slate-400">Fail2ban Posture</div>
-                            {fail2ban ? (
-                                <div className="mt-2 space-y-1 font-mono text-xs">
-                                    <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-                                        {fail2ban.active ? 'ACTIVE' : 'INACTIVE'} (sshd:{' '}
-                                        {fail2ban.sshd_jail_active ? 'ok' : 'down'})
-                                    </div>
-                                    <div className="text-slate-600 dark:text-slate-300">
-                                        Currently banned: {fail2ban.currently_banned}
-                                    </div>
-                                    <div className="text-slate-400">
-                                        Total since start: {fail2ban.total_banned_since_start}
-                                    </div>
-                                    <div className="pt-1 text-slate-600 dark:text-slate-300">
-                                        Banned IPs:{' '}
-                                        {fail2ban.banned_ips && fail2ban.banned_ips.length > 0
-                                            ? fail2ban.banned_ips.join(', ')
-                                            : 'None'}
-                                    </div>
-                                </div>
-                            ) : (
-                                <div className="mt-2 text-xs text-slate-400">Unavailable</div>
-                            )}
-                        </div>
+                {tab === 'security' && (() => {
+                    const failedSources = sshAuth?.failed_sources ?? [];
+                    const acceptedSources = sshAuth?.accepted_sources ?? [];
+                    const failedListedTotal = failedSources.reduce((sum, src) => sum + src.attempts, 0);
 
-                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                            <div className="text-xs text-slate-500 dark:text-slate-400">UFW Firewall</div>
-                            {firewall ? (
-                                <div className="mt-2 space-y-1 font-mono text-xs">
-                                    <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-                                        {firewall.active ? 'ACTIVE' : 'INACTIVE'} (default: {firewall.default_incoming})
-                                    </div>
-                                    <div className="text-slate-600 dark:text-slate-300">
-                                        Exposed DB ports:{' '}
-                                        {firewall.exposed_db_ports.length === 0
-                                            ? 'None'
-                                            : firewall.exposed_db_ports.join(', ')}
-                                    </div>
+                    return (
+                        <div className="space-y-6">
+                            <div className="grid gap-4 md:grid-cols-3">
+                                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                    <div className="text-xs text-slate-500 dark:text-slate-400">Fail2ban Posture</div>
+                                    {fail2ban ? (
+                                        <div className="mt-2 space-y-1 font-mono text-xs">
+                                            <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                                                {fail2ban.active ? 'ACTIVE' : 'INACTIVE'} (sshd:{' '}
+                                                {fail2ban.sshd_jail_active ? 'ok' : 'down'})
+                                            </div>
+                                            <div className="text-slate-600 dark:text-slate-300">
+                                                Currently banned: {fail2ban.currently_banned}
+                                            </div>
+                                            <div className="text-slate-400">
+                                                Total since start: {fail2ban.total_banned_since_start}
+                                            </div>
+                                            <div className="pt-1 text-slate-600 dark:text-slate-300">
+                                                Banned IPs:{' '}
+                                                {fail2ban.banned_ips && fail2ban.banned_ips.length > 0
+                                                    ? fail2ban.banned_ips.join(', ')
+                                                    : 'None'}
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="mt-2 text-xs text-slate-400">Unavailable</div>
+                                    )}
                                 </div>
-                            ) : (
-                                <div className="mt-2 text-xs text-slate-400">Unavailable</div>
-                            )}
-                        </div>
 
-                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                            <div className="text-xs text-slate-500 dark:text-slate-400">SSH Auth Summary (Recent)</div>
-                            {sshAuth ? (
-                                <div className="mt-2 space-y-1 font-mono text-xs">
-                                    <div className="text-sm font-semibold text-amber-600 dark:text-amber-300">
-                                        Failed attempts: {sshAuth.failed_recent}
-                                    </div>
-                                    <div className="text-slate-600 dark:text-slate-300">
-                                        Attacker IPs:{' '}
-                                        {sshAuth.failed_sources && sshAuth.failed_sources.length > 0
-                                            ? sshAuth.failed_sources
-                                                  .map((s) => `${s.ip} (${s.attempts}x)`)
-                                                  .join(', ')
-                                            : 'None'}
-                                    </div>
-                                    <div className="text-slate-500 dark:text-slate-400">
-                                        Accepted IPs:{' '}
-                                        {sshAuth.accepted_sources.length > 0
-                                            ? sshAuth.accepted_sources.join(', ')
-                                            : 'None'}
-                                    </div>
+                                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                    <div className="text-xs text-slate-500 dark:text-slate-400">UFW Firewall</div>
+                                    {firewall ? (
+                                        <div className="mt-2 space-y-1 font-mono text-xs">
+                                            <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                                                {firewall.active ? 'ACTIVE' : 'INACTIVE'} (default:{' '}
+                                                {firewall.default_incoming})
+                                            </div>
+                                            <div className="text-slate-600 dark:text-slate-300">
+                                                Exposed DB ports:{' '}
+                                                {firewall.exposed_db_ports.length === 0
+                                                    ? 'None'
+                                                    : firewall.exposed_db_ports.join(', ')}
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="mt-2 text-xs text-slate-400">Unavailable</div>
+                                    )}
                                 </div>
-                            ) : (
-                                <div className="mt-2 text-xs text-slate-400">Unavailable</div>
+
+                                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                                        SSH Auth Summary (Recent)
+                                    </div>
+                                    {sshAuth ? (
+                                        <div className="mt-2 space-y-1 font-mono text-xs">
+                                            <div className="text-sm font-semibold text-amber-600 dark:text-amber-300">
+                                                Failed attempts: {sshAuth.failed_recent}
+                                            </div>
+                                            <div className="text-slate-600 dark:text-slate-300">
+                                                Unique attacker IPs: {failedSources.length}
+                                            </div>
+                                            <div className="text-emerald-600 dark:text-emerald-400">
+                                                Accepted IPs: {acceptedSources.length}
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="mt-2 text-xs text-slate-400">Unavailable</div>
+                                    )}
+                                </div>
+                            </div>
+
+                            {sshAuth && (
+                                <div className="grid gap-6 lg:grid-cols-2">
+                                    <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                                            <div>
+                                                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                                    Failed SSH Attempts Breakdown
+                                                </h3>
+                                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                    {failedSources.length > 0
+                                                        ? `Showing ${failedSources.length} source IPs (${failedListedTotal} of ${sshAuth.failed_recent} recent attempts)`
+                                                        : `Total ${sshAuth.failed_recent} failed attempts recorded`}
+                                                </p>
+                                            </div>
+                                            <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-amber-700 dark:text-amber-300">
+                                                {sshAuth.failed_recent} failed
+                                            </span>
+                                        </div>
+                                        {failedSources.length === 0 ? (
+                                            <div className="space-y-3 p-5 text-xs text-slate-500 dark:text-slate-400">
+                                                <p>
+                                                    {sshAuth.failed_recent > 0
+                                                        ? 'Per-IP breakdown (failed_sources) was not returned by the remote collector on this snapshot. Update /usr/local/sbin/sentinel-collector on the target server from ops/collector/sentinel-collector, then run a fresh probe.'
+                                                        : 'No failed SSH attempts in recent journal window.'}
+                                                </p>
+                                                {fail2ban?.banned_ips && fail2ban.banned_ips.length > 0 && (
+                                                    <div>
+                                                        <div className="mb-1.5 font-medium text-slate-700 dark:text-slate-300">
+                                                            Currently Banned IPs (from Fail2ban):
+                                                        </div>
+                                                        <div className="flex flex-wrap gap-1.5 font-mono">
+                                                            {fail2ban.banned_ips.map((ip) => (
+                                                                <span
+                                                                    key={ip}
+                                                                    className="rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-700 dark:text-rose-300"
+                                                                >
+                                                                    {ip}
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <div className="max-h-96 overflow-y-auto">
+                                                <table className="w-full text-left text-xs">
+                                                    <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900">
+                                                        <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                                            <th className="px-5 py-2.5">#</th>
+                                                            <th className="px-5 py-2.5">Source IP</th>
+                                                            <th className="px-5 py-2.5">Country</th>
+                                                            <th className="px-5 py-2.5 text-right">Attempts</th>
+                                                            <th className="px-5 py-2.5 text-right">Share</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-slate-200 font-mono dark:divide-slate-800/70">
+                                                        {failedSources.map((src, idx) => {
+                                                            const sharePct =
+                                                                sshAuth.failed_recent > 0
+                                                                    ? Math.round(
+                                                                          (src.attempts / sshAuth.failed_recent) * 100,
+                                                                      )
+                                                                    : 0;
+                                                            const isBanned = fail2ban?.banned_ips?.includes(src.ip);
+                                                            return (
+                                                                <tr
+                                                                    key={src.ip}
+                                                                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                                                >
+                                                                    <td className="px-5 py-2.5 text-slate-400">
+                                                                        {idx + 1}
+                                                                    </td>
+                                                                    <td className="px-5 py-2.5 text-slate-900 dark:text-white">
+                                                                        <span>{src.ip}</span>
+                                                                        {isBanned && (
+                                                                            <span className="ml-2 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
+                                                                                BANNED
+                                                                            </span>
+                                                                        )}
+                                                                    </td>
+                                                                    <td className="px-5 py-2.5">
+                                                                        {ipGeo[src.ip] ? (
+                                                                            <IpGeoBadge geo={ipGeo[src.ip]} showCountryName />
+                                                                        ) : (
+                                                                            <span className="text-slate-400">—</span>
+                                                                        )}
+                                                                    </td>
+                                                                    <td className="px-5 py-2.5 text-right font-semibold text-amber-600 dark:text-amber-300">
+                                                                        {src.attempts}x
+                                                                    </td>
+                                                                    <td className="px-5 py-2.5 text-right text-slate-500 dark:text-slate-400">
+                                                                        {sharePct}%
+                                                                    </td>
+                                                                </tr>
+                                                            );
+                                                        })}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        )}
+                                    </section>
+
+                                    <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                                            <div>
+                                                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                                    Accepted SSH Source IPs
+                                                </h3>
+                                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                    IPs with successful SSH authentication in recent journal
+                                                </p>
+                                            </div>
+                                            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                                                {acceptedSources.length} accepted
+                                            </span>
+                                        </div>
+                                        <div className="p-5">
+                                            {acceptedSources.length === 0 ? (
+                                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                    No accepted SSH logins in recent journal window.
+                                                </p>
+                                            ) : (
+                                                <div className="flex flex-wrap gap-2">
+                                                    {acceptedSources.map((ip) => (
+                                                        <span
+                                                            key={ip}
+                                                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-mono text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                                                        >
+                                                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                                            <span>{ip}</span>
+                                                            <IpGeoBadge geo={ipGeo[ip]} />
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </section>
+                                </div>
                             )}
+
+                            <div className="grid gap-6 lg:grid-cols-2">
+                                <AreaTrendChart
+                                    title="Failed SSH Attempts Trend"
+                                    subtitle="Recent failed SSH attempts per probe snapshot"
+                                    values={failedAttemptsSeries}
+                                    labels={failedAttemptsLabels}
+                                    color="amber"
+                                />
+                                <AreaTrendChart
+                                    title="Fail2ban Active Bans Trend"
+                                    subtitle="Currently banned IPs per probe snapshot"
+                                    values={bannedIpsSeries}
+                                    labels={bannedIpsLabels}
+                                    color="rose"
+                                />
+                            </div>
+
+                            <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                                    <div>
+                                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                            SSH Attack & Ban Timeline
+                                        </h3>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                                            Snapshot observation times showing when failed attempts and bans were detected
+                                        </p>
+                                    </div>
+                                    <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                                        {securityTimeline.length} snapshots
+                                    </span>
+                                </div>
+                                {securityTimeline.length === 0 ? (
+                                    <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                                        No security snapshots recorded yet.
+                                    </div>
+                                ) : (
+                                    <div className="max-h-80 overflow-y-auto">
+                                        <table className="w-full text-left text-xs">
+                                            <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900">
+                                                <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                                    <th className="px-5 py-2.5">Observed At</th>
+                                                    <th className="px-5 py-2.5 text-right">Failed</th>
+                                                    <th className="px-5 py-2.5 text-right">Banned</th>
+                                                    <th className="px-5 py-2.5">Detected Attacker IPs</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-200 font-mono dark:divide-slate-800/70">
+                                                {securityTimeline.map((probe) => {
+                                                    const failedCount = probe.metrics.ssh_auth_summary?.failed_recent ?? 0;
+                                                    const bannedCount = probe.metrics.fail2ban?.currently_banned ?? 0;
+                                                    const sources = probe.metrics.ssh_auth_summary?.failed_sources ?? [];
+                                                    return (
+                                                        <tr key={probe.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                            <td className="whitespace-nowrap px-5 py-2.5 text-slate-600 dark:text-slate-300">
+                                                                {probe.observed_at}
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-right font-semibold text-amber-600 dark:text-amber-300">
+                                                                {failedCount}
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-right font-semibold text-rose-600 dark:text-rose-300">
+                                                                {bannedCount}
+                                                            </td>
+                                                            <td className="px-5 py-2.5 text-slate-700 dark:text-slate-200">
+                                                                {sources.length > 0 ? (
+                                                                    <div className="flex flex-wrap gap-1">
+                                                                        {sources.slice(0, 6).map((s) => (
+                                                                            <span
+                                                                                key={s.ip}
+                                                                                className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
+                                                                            >
+                                                                                {s.ip} ({s.attempts}x)
+                                                                            </span>
+                                                                        ))}
+                                                                        {sources.length > 6 && (
+                                                                            <span className="text-[11px] text-slate-400">
+                                                                                +{sources.length - 6} more
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                ) : (
+                                                                    <span className="text-slate-400">—</span>
+                                                                )}
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </section>
                         </div>
-                    </div>
-                )}
+                    );
+                })()}
 
                 {tab === 'checks' && (
                     <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
@@ -505,7 +1319,7 @@ export default function ServerShow({
                                 <button
                                     type="submit"
                                     disabled={endpointForm.processing}
-                                    className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+                                    className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-600"
                                 >
                                     Add Endpoint
                                 </button>
@@ -518,14 +1332,40 @@ export default function ServerShow({
                             ) : (
                                 <ul className="divide-y divide-slate-200 dark:divide-slate-800">
                                     {endpoints.map((ep) => (
-                                        <li key={ep.id} className="flex items-center justify-between py-2.5 text-sm">
-                                            <span className="font-mono text-slate-900 dark:text-white">
-                                                {ep.endpoint_type}://{ep.host}:{ep.port}
-                                                {ep.path ?? ''}
-                                            </span>
-                                            <span className="text-xs text-emerald-500 dark:text-emerald-400">
-                                                {ep.enabled ? 'Enabled' : 'Disabled'}
-                                            </span>
+                                        <li key={ep.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm">
+                                            <div className="flex items-center gap-2.5">
+                                                <span className="font-mono text-slate-900 dark:text-white">
+                                                    {ep.endpoint_type}://{ep.host}:{ep.port}
+                                                    {ep.path ?? ''}
+                                                </span>
+                                                <span
+                                                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
+                                                        ep.enabled
+                                                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                                                    }`}
+                                                >
+                                                    {ep.enabled ? 'Enabled' : 'Disabled'}
+                                                </span>
+                                            </div>
+                                            {canManage && (
+                                                <div className="flex items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => toggleEndpoint(ep.id)}
+                                                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                                                    >
+                                                        {ep.enabled ? 'Disable' : 'Enable'}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => deleteEndpoint(ep.id)}
+                                                        className="rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-700 transition hover:bg-rose-500/20 dark:text-rose-300"
+                                                    >
+                                                        Delete
+                                                    </button>
+                                                </div>
+                                            )}
                                         </li>
                                     ))}
                                 </ul>
@@ -630,7 +1470,7 @@ export default function ServerShow({
                                 type="text"
                                 disabled={!canManage}
                                 value={updateForm.data.secret_reference}
-                                placeholder="file:///Users/syahrizaldev/.ssh/hermes_sentinel_ed25519"
+                                placeholder="file:///home/jagaserver/.ssh/id_ed25519_jagaserver"
                                 onChange={(e) => updateForm.setData('secret_reference', e.target.value)}
                                 className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                             />
@@ -640,14 +1480,43 @@ export default function ServerShow({
                                 </p>
                             )}
                         </div>
+                        <div>
+                            <label className="block text-xs text-slate-500 dark:text-slate-400">SSH Port</label>
+                            <input
+                                type="number"
+                                min={1}
+                                max={65535}
+                                disabled={!canManage}
+                                value={updateForm.data.ssh_port}
+                                onChange={(e) => updateForm.setData('ssh_port', Number(e.target.value) || 22)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                            {updateForm.errors.ssh_port && (
+                                <p className="mt-1 text-xs text-rose-500 dark:text-rose-400">
+                                    {updateForm.errors.ssh_port}
+                                </p>
+                            )}
+                        </div>
                         {canManage && (
-                            <div className="md:col-span-2 flex justify-end">
+                            <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
+                                <div className="text-xs">
+                                    {updateForm.recentlySuccessful && (
+                                        <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                                            ✓ Configuration saved.
+                                        </span>
+                                    )}
+                                    {Object.keys(updateForm.errors).length > 0 && (
+                                        <span className="font-medium text-rose-500 dark:text-rose-400">
+                                            Failed to save: {Object.values(updateForm.errors).join(', ')}
+                                        </span>
+                                    )}
+                                </div>
                                 <button
                                     type="submit"
                                     disabled={updateForm.processing}
-                                    className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+                                    className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-600 disabled:opacity-50"
                                 >
-                                    Save Configuration
+                                    {updateForm.processing ? 'Saving...' : 'Save Configuration'}
                                 </button>
                             </div>
                         )}

@@ -1,4 +1,5 @@
 import { Link } from '@inertiajs/react';
+import { IpGeoBadge, type IpGeoMap } from '../components/IpGeoBadge';
 import { AreaTrendChart, GaugeRing, LiveRefreshBar } from '../components/TelemetryCharts';
 import AppLayout from '../layouts/AppLayout';
 import type { AlertItem } from '../types';
@@ -26,6 +27,23 @@ interface FleetServerCard {
     ram_total_mb: number | null;
     disk_usage_pct: number | null;
     fail2ban_active: boolean | null;
+    fail2ban_currently_banned: number | null;
+    fail2ban_total_banned: number | null;
+    fail2ban_banned_ips: string[];
+    ssh_failed_recent: number | null;
+    ssh_failed_sources: { ip: string; attempts: number }[];
+    ssh_accepted_sources: string[];
+    top_processes: { pid: number; user: string; command: string; cpu_percent: number; mem_percent: number }[];
+    db_processes: {
+        id: number;
+        db_type: string;
+        user: string;
+        db: string | null;
+        command: string;
+        time_seconds: number;
+        state: string | null;
+        info: string | null;
+    }[];
     last_observed_at: string | null;
 }
 
@@ -33,6 +51,7 @@ interface TelemetryPoint {
     observed_at: string;
     cpu_load_1m: number | null;
     ram_used_pct: number | null;
+    ssh_failed_recent: number | null;
     duration_ms: number;
 }
 
@@ -42,6 +61,7 @@ interface DashboardProps {
     criticalAlerts: AlertItem[];
     recentRecoveries: AlertItem[];
     telemetryHistory?: TelemetryPoint[];
+    ipGeo?: IpGeoMap;
 }
 
 const STATUS_STYLE: Record<string, string> = {
@@ -54,18 +74,122 @@ const STATUS_STYLE: Record<string, string> = {
         'border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300',
 };
 
+function formatObservedWib(raw: string | null): string {
+    if (!raw) return 'N/A';
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    return `${parsed.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    })} WIB`;
+}
+
 export default function Dashboard({
     fleetSummary,
     servers,
     criticalAlerts,
     recentRecoveries,
     telemetryHistory = [],
+    ipGeo = {},
 }: DashboardProps) {
-    const cpuSeries = telemetryHistory.map((p) => p.cpu_load_1m).filter((v): v is number => v !== null);
-    const ramSeries = telemetryHistory.map((p) => p.ram_used_pct).filter((v): v is number => v !== null);
+    const cpuPoints = telemetryHistory.filter((p) => p.cpu_load_1m !== null);
+    const cpuSeries = cpuPoints.map((p) => p.cpu_load_1m!);
+    const cpuLabels = cpuPoints.map((p) => p.observed_at);
+
+    const ramPoints = telemetryHistory.filter((p) => p.ram_used_pct !== null);
+    const ramSeries = ramPoints.map((p) => p.ram_used_pct!);
+    const ramLabels = ramPoints.map((p) => p.observed_at);
+
+    const sshFailedPoints = telemetryHistory.filter((p) => p.ssh_failed_recent !== null);
+    const sshFailedSeries = sshFailedPoints.map((p) => p.ssh_failed_recent!);
+    const sshFailedLabels = sshFailedPoints.map((p) => p.observed_at);
 
     const healthyPct =
         fleetSummary.total_servers > 0 ? (fleetSummary.healthy / fleetSummary.total_servers) * 100 : null;
+
+    const failedByIp = new Map<
+        string,
+        {
+            ip: string;
+            totalAttempts: number;
+            banned: boolean;
+            servers: { id: number; label: string; attempts: number }[];
+        }
+    >();
+    const acceptedByIp = new Map<string, { ip: string; servers: { id: number; label: string }[] }>();
+    let totalFailedAttempts = 0;
+
+    for (const srv of servers) {
+        totalFailedAttempts += srv.ssh_failed_recent ?? 0;
+        const bannedSet = new Set(srv.fail2ban_banned_ips ?? []);
+
+        for (const src of srv.ssh_failed_sources ?? []) {
+            const existing = failedByIp.get(src.ip) ?? {
+                ip: src.ip,
+                totalAttempts: 0,
+                banned: false,
+                servers: [],
+            };
+            existing.totalAttempts += src.attempts;
+            if (bannedSet.has(src.ip)) {
+                existing.banned = true;
+            }
+            existing.servers.push({ id: srv.id, label: srv.label, attempts: src.attempts });
+            failedByIp.set(src.ip, existing);
+        }
+
+        for (const ip of srv.fail2ban_banned_ips ?? []) {
+            const existing = failedByIp.get(ip) ?? { ip, totalAttempts: 0, banned: true, servers: [] };
+            existing.banned = true;
+            if (!existing.servers.some((s) => s.id === srv.id)) {
+                existing.servers.push({ id: srv.id, label: srv.label, attempts: 0 });
+            }
+            failedByIp.set(ip, existing);
+        }
+
+        for (const ip of srv.ssh_accepted_sources ?? []) {
+            const existing = acceptedByIp.get(ip) ?? { ip, servers: [] };
+            existing.servers.push({ id: srv.id, label: srv.label });
+            acceptedByIp.set(ip, existing);
+        }
+    }
+
+    const sortedFailedIps = [...failedByIp.values()].sort(
+        (a, b) => b.totalAttempts - a.totalAttempts || a.ip.localeCompare(b.ip),
+    );
+    const sortedAcceptedIps = [...acceptedByIp.values()].sort((a, b) => a.ip.localeCompare(b.ip));
+
+    const heaviestProcesses = servers
+        .flatMap((srv) =>
+            (srv.top_processes ?? []).map((p) => ({
+                serverId: srv.id,
+                serverLabel: srv.label,
+                observedAt: srv.last_observed_at,
+                ...p,
+            })),
+        )
+        .sort((a, b) => b.cpu_percent - a.cpu_percent || b.mem_percent - a.mem_percent)
+        .slice(0, 10);
+
+    const activeDbQueries = servers
+        .flatMap((srv) =>
+            (srv.db_processes ?? []).map((q) => ({
+                serverId: srv.id,
+                serverLabel: srv.label,
+                observedAt: srv.last_observed_at,
+                ...q,
+            })),
+        )
+        .sort((a, b) => {
+            const aDaemon = a.command === 'Daemon' ? 1 : 0;
+            const bDaemon = b.command === 'Daemon' ? 1 : 0;
+            return aDaemon - bDaemon || b.time_seconds - a.time_seconds;
+        })
+        .slice(0, 10);
 
     return (
         <AppLayout title="Fleet Dashboard">
@@ -77,6 +201,7 @@ export default function Dashboard({
                         label="Fleet Health"
                         percent={healthyPct}
                         detail={`${fleetSummary.healthy} / ${fleetSummary.total_servers} healthy`}
+                        higherIsBetter
                     />
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
                         <div className="text-xs text-slate-500 dark:text-slate-400">Active Fleet</div>
@@ -110,20 +235,98 @@ export default function Dashboard({
                     </div>
                 </section>
 
-                <section className="grid gap-6 lg:grid-cols-2">
+                <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Fail2ban SSH</h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Active banned IPs and cumulative bans per server
+                            </p>
+                        </div>
+                        <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            {servers.reduce((acc, s) => acc + (s.fail2ban_currently_banned ?? 0), 0)} IP aktif
+                        </span>
+                    </div>
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                        {servers.length === 0 ? (
+                            <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                                No active servers registered.
+                            </div>
+                        ) : (
+                            servers.map((srv) => {
+                                const activeCount = srv.fail2ban_currently_banned ?? srv.fail2ban_banned_ips.length;
+                                const totalBanned = srv.fail2ban_total_banned;
+
+                                return (
+                                    <div key={srv.id} className="px-5 py-3 text-xs">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2">
+                                                <Link
+                                                    href={`/servers/${srv.id}`}
+                                                    className="font-semibold text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
+                                                >
+                                                    {srv.label}
+                                                </Link>
+                                                <span className="font-mono text-slate-500 dark:text-slate-400">
+                                                    — {activeCount} IP aktif
+                                                    {totalBanned !== null ? ` · ${totalBanned} ban kumulatif` : ''}
+                                                </span>
+                                            </div>
+                                            {srv.fail2ban_active === null ? (
+                                                <span className="font-mono text-[11px] text-slate-400">N/A</span>
+                                            ) : activeCount === 0 ? (
+                                                <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                                    CLEAN
+                                                </span>
+                                            ) : (
+                                                <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                                                    {activeCount} BANNED
+                                                </span>
+                                            )}
+                                        </div>
+                                        {srv.fail2ban_banned_ips.length > 0 && (
+                                            <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono">
+                                                {srv.fail2ban_banned_ips.map((ip) => (
+                                                    <span
+                                                        key={ip}
+                                                        className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
+                                                    >
+                                                        <span>{ip}</span>
+                                                        <IpGeoBadge geo={ipGeo[ip]} />
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </section>
+
+                <section className="grid gap-6 lg:grid-cols-3">
                     <AreaTrendChart
                         title="Fleet CPU Load (1m)"
                         subtitle="Recent 24 collector snapshots"
                         values={cpuSeries}
+                        labels={cpuLabels}
                         color="emerald"
                     />
                     <AreaTrendChart
                         title="Fleet Memory Utilization"
                         subtitle="Percentage of RAM used"
                         values={ramSeries}
+                        labels={ramLabels}
                         unit="%"
                         color="sky"
                         maxScale={100}
+                    />
+                    <AreaTrendChart
+                        title="Fleet SSH Failed Attempts"
+                        subtitle="Recent failed logins across snapshots"
+                        values={sshFailedSeries}
+                        labels={sshFailedLabels}
+                        color="amber"
                     />
                 </section>
 
@@ -160,7 +363,7 @@ export default function Dashboard({
                         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Server Fleet Status</h2>
                         <Link
                             href="/servers"
-                            className="text-xs font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+                            className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
                         >
                             Manage Inventory →
                         </Link>
@@ -203,7 +406,7 @@ export default function Dashboard({
                                                 <td className="px-5 py-3">
                                                     <Link
                                                         href={`/servers/${srv.id}`}
-                                                        className="font-medium text-slate-900 hover:text-emerald-600 dark:text-white dark:hover:text-emerald-300"
+                                                        className="font-medium text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
                                                     >
                                                         {srv.label}
                                                     </Link>
@@ -274,6 +477,323 @@ export default function Dashboard({
                         </table>
                     </div>
                 </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Fail2ban SSH</h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Active banned IPs and cumulative bans per server
+                            </p>
+                        </div>
+                        <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            {servers.reduce((acc, s) => acc + (s.fail2ban_currently_banned ?? 0), 0)} IP aktif
+                        </span>
+                    </div>
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                        {servers.length === 0 ? (
+                            <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                                No active servers registered.
+                            </div>
+                        ) : (
+                            servers.map((srv) => {
+                                const activeCount = srv.fail2ban_currently_banned ?? srv.fail2ban_banned_ips.length;
+                                const totalBanned = srv.fail2ban_total_banned;
+
+                                return (
+                                    <div key={srv.id} className="px-5 py-3 text-xs">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2">
+                                                <Link
+                                                    href={`/servers/${srv.id}`}
+                                                    className="font-semibold text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
+                                                >
+                                                    {srv.label}
+                                                </Link>
+                                                <span className="font-mono text-slate-500 dark:text-slate-400">
+                                                    — {activeCount} IP aktif
+                                                    {totalBanned !== null ? ` · ${totalBanned} ban kumulatif` : ''}
+                                                </span>
+                                            </div>
+                                            {srv.fail2ban_active === null ? (
+                                                <span className="font-mono text-[11px] text-slate-400">N/A</span>
+                                            ) : activeCount === 0 ? (
+                                                <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                                    CLEAN
+                                                </span>
+                                            ) : (
+                                                <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                                                    {activeCount} BANNED
+                                                </span>
+                                            )}
+                                        </div>
+                                        {srv.fail2ban_banned_ips.length > 0 && (
+                                            <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono">
+                                                {srv.fail2ban_banned_ips.map((ip) => (
+                                                    <span
+                                                        key={ip}
+                                                        className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
+                                                    >
+                                                        <span>{ip}</span>
+                                                        <IpGeoBadge geo={ipGeo[ip]} />
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </section>
+
+                <section className="grid gap-6 lg:grid-cols-2">
+                    <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                            <div>
+                                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                    SSH Accepted IPs
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Source IPs with successful SSH logins across fleet
+                                </p>
+                            </div>
+                            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                                {sortedAcceptedIps.length} IPs
+                            </span>
+                        </div>
+                        {sortedAcceptedIps.length === 0 ? (
+                            <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                                No accepted SSH logins recorded in recent snapshots.
+                            </div>
+                        ) : (
+                            <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/70">
+                                {sortedAcceptedIps.map((entry) => (
+                                    <div key={entry.ip} className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs">
+                                        <span className="inline-flex items-center gap-2 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                                            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                            <span>{entry.ip}</span>
+                                            <IpGeoBadge geo={ipGeo[entry.ip]} />
+                                        </span>
+                                        <div className="flex flex-wrap justify-end gap-1.5">
+                                            {entry.servers.map((s) => (
+                                                <Link
+                                                    key={s.id}
+                                                    href={`/servers/${s.id}`}
+                                                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 hover:border-sky-500/40 hover:text-sky-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-sky-300"
+                                                >
+                                                    {s.label}
+                                                </Link>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                            <div>
+                                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                    SSH Failed / Attacker IPs
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Recent failed SSH authentication sources across fleet
+                                </p>
+                            </div>
+                            <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-amber-700 dark:text-amber-300">
+                                {totalFailedAttempts} attempts
+                            </span>
+                        </div>
+                        {sortedFailedIps.length === 0 ? (
+                            <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                                {totalFailedAttempts > 0
+                                    ? `${totalFailedAttempts} failed attempts recorded, but per-IP breakdown is not available in current snapshots.`
+                                    : 'No failed SSH attempts recorded in recent snapshots.'}
+                            </div>
+                        ) : (
+                            <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/70">
+                                {sortedFailedIps.map((entry) => (
+                                    <div key={entry.ip} className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs">
+                                        <div className="flex items-center gap-2">
+                                            <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                                                {entry.ip}
+                                            </span>
+                                            <IpGeoBadge geo={ipGeo[entry.ip]} />
+                                            {entry.totalAttempts > 0 && (
+                                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                                    {entry.totalAttempts}x
+                                                </span>
+                                            )}
+                                            {entry.banned && (
+                                                <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                                                    BANNED
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex flex-wrap justify-end gap-1.5">
+                                            {entry.servers.map((s) => (
+                                                <Link
+                                                    key={s.id}
+                                                    href={`/servers/${s.id}`}
+                                                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 hover:border-amber-500/40 hover:text-amber-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-amber-300"
+                                                >
+                                                    {s.label}
+                                                    {s.attempts > 0 ? ` (${s.attempts}x)` : ''}
+                                                </Link>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                Heaviest Processes Across Fleet
+                            </h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Top CPU & memory consumers from latest SSH snapshots
+                            </p>
+                        </div>
+                        <span className="font-mono text-xs text-slate-400">{heaviestProcesses.length} shown</span>
+                    </div>
+                    {heaviestProcesses.length === 0 ? (
+                        <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                            No process telemetry yet (update remote collector from <code>ops/collector/sentinel-collector</code>).
+                        </div>
+                    ) : (
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                                <thead>
+                                    <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                        <th className="px-5 py-2.5">Server</th>
+                                        <th className="px-5 py-2.5">Command</th>
+                                        <th className="px-5 py-2.5">User</th>
+                                        <th className="px-5 py-2.5 text-right">CPU %</th>
+                                        <th className="px-5 py-2.5 text-right">RAM %</th>
+                                        <th className="px-5 py-2.5 text-right">Observed</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200 font-mono dark:divide-slate-800/70">
+                                    {heaviestProcesses.map((proc) => (
+                                        <tr
+                                            key={`${proc.serverId}-${proc.pid}-${proc.command}`}
+                                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                        >
+                                            <td className="px-5 py-2.5 font-sans">
+                                                <Link
+                                                    href={`/servers/${proc.serverId}`}
+                                                    className="font-medium text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
+                                                >
+                                                    {proc.serverLabel}
+                                                </Link>
+                                            </td>
+                                            <td className="px-5 py-2.5 font-semibold text-slate-900 dark:text-white">
+                                                {proc.command}
+                                            </td>
+                                            <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400">
+                                                {proc.user}
+                                            </td>
+                                            <td
+                                                className={`px-5 py-2.5 text-right font-semibold ${
+                                                    proc.cpu_percent >= 50
+                                                        ? 'text-rose-600 dark:text-rose-400'
+                                                        : proc.cpu_percent >= 20
+                                                          ? 'text-amber-600 dark:text-amber-300'
+                                                          : 'text-slate-700 dark:text-slate-200'
+                                                }`}
+                                            >
+                                                {proc.cpu_percent.toFixed(1)}%
+                                            </td>
+                                            <td className="px-5 py-2.5 text-right text-slate-600 dark:text-slate-300">
+                                                {proc.mem_percent.toFixed(1)}%
+                                            </td>
+                                            <td className="whitespace-nowrap px-5 py-2.5 text-right text-[11px] text-slate-400">
+                                                {formatObservedWib(proc.observedAt)}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </section>
+
+                {activeDbQueries.length > 0 && (
+                    <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                            <div>
+                                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                    Active DB Queries (SHOW PROCESSLIST)
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Longest-running non-sleep queries across fleet
+                                </p>
+                            </div>
+                            <span className="font-mono text-xs text-amber-600 dark:text-amber-300">
+                                {activeDbQueries.length} active
+                            </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                                <thead>
+                                    <tr className="border-b border-slate-200 uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                        <th className="px-5 py-2.5">Server</th>
+                                        <th className="px-5 py-2.5">DB</th>
+                                        <th className="px-5 py-2.5">User</th>
+                                        <th className="px-5 py-2.5 text-right">Time</th>
+                                        <th className="px-5 py-2.5">Query</th>
+                                        <th className="px-5 py-2.5 text-right">Observed</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200 font-mono dark:divide-slate-800/70">
+                                    {activeDbQueries.map((q) => (
+                                        <tr
+                                            key={`${q.serverId}-${q.id}`}
+                                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                        >
+                                            <td className="px-5 py-2.5 font-sans">
+                                                <Link
+                                                    href={`/servers/${q.serverId}`}
+                                                    className="font-medium text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
+                                                >
+                                                    {q.serverLabel}
+                                                </Link>
+                                            </td>
+                                            <td className="px-5 py-2.5 text-slate-900 dark:text-white">{q.db ?? '—'}</td>
+                                            <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400">{q.user}</td>
+                                            <td
+                                                className={`px-5 py-2.5 text-right font-semibold ${
+                                                    q.command === 'Daemon'
+                                                        ? 'text-slate-400'
+                                                        : q.time_seconds >= 10
+                                                          ? 'text-rose-600 dark:text-rose-400'
+                                                          : q.time_seconds >= 3
+                                                            ? 'text-amber-600 dark:text-amber-300'
+                                                            : 'text-slate-700 dark:text-slate-200'
+                                                }`}
+                                            >
+                                                {q.time_seconds}s
+                                            </td>
+                                            <td className="max-w-md truncate px-5 py-2.5 text-slate-700 dark:text-slate-200">
+                                                {q.info ?? '—'}
+                                            </td>
+                                            <td className="whitespace-nowrap px-5 py-2.5 text-right text-[11px] text-slate-400">
+                                                {formatObservedWib(q.observedAt)}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                )}
 
                 <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Recent Recoveries</h2>

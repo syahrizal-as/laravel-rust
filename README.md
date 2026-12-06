@@ -1,18 +1,20 @@
-# Hermes Sentinel (`mon-app`)
+# JagaServer (`mon-app`)
 
-**Hermes Sentinel** adalah platform internal *read-only* (*observability-only*) untuk memonitor kesehatan, ketersediaan, dan posture keamanan server milik perusahaan. Aplikasi ini dibangun sebagai pilot menggunakan **Laravel for Rust (`laravel-rust` v0.1)**, **PostgreSQL**, dan **Inertia v3 + React 19 + TypeScript + Tailwind CSS v4**.
+**JagaServer** adalah platform internal *read-only* (*observability-only*) untuk memonitor kesehatan, ketersediaan, dan posture keamanan server milik perusahaan. Aplikasi ini dibangun sebagai pilot menggunakan **Laravel for Rust (`laravel-rust` v0.1)**, **PostgreSQL**, dan **Inertia v3 + React 19 + TypeScript + Tailwind CSS v4**.
 
-> Dokumentasi arsitektur lengkap tersedia di [docs/architecture.md](docs/architecture.md) dan spesifikasi produk di [hermes-sentinel-prd.md](hermes-sentinel-prd.md).
+> Dokumentasi arsitektur lengkap tersedia di [docs/architecture.md](docs/architecture.md), panduan deploy VPS di [docs/deploy-vps.md](docs/deploy-vps.md), dan spesifikasi produk di [hermes-sentinel-prd.md](hermes-sentinel-prd.md).
 
 ---
 
 ## Fitur Utama
 
-- **Inventaris Server & Lifecycle**: Kelola daftar server (`active`, `maintenance`, `retired`, `unreachable`) beserta endpoint target.
-- **Probe Monitoring (Otomatis & Manual)**: Mendukung probe `HTTP`, `TLS`, `TCP`, collector SSH *read-only* (`ops/collector/sentinel-collector`), serta integrasi telemetri Cloudflare.
-- **Rule Engine & Deduplikasi Alert**: Evaluasi deterministik, pencatatan *occurrence*, serta *auto-recovery* saat kondisi kembali normal.
+- **Inventaris Server, SSH Port & Endpoints**: Kelola daftar server (`active`, `maintenance`, `retired`, `unknown`), konfigurasi custom **SSH Port** per server, serta target endpoint (`http`, `https`, `tls`, `tcp`) dengan aksi tambah, aktifkan/nonaktifkan, dan hapus.
+- **Probe Monitoring (Otomatis & Manual)**: Mendukung probe `HTTP`, `TLS`, `TCP`, dan collector SSH *read-only* (`ops/collector/sentinel-collector`) untuk metrik CPU, RAM, disk, service systemd, UFW firewall, Fail2ban, **Top Processes (`top_processes`)**, **Active DB Queries (`mysql_processlist` dengan masking literal SQL)**, serta **auto-discovery domain** dari Nginx (`sites-enabled`, `sites-available`, `conf.d`), Apache, dan Caddyfile.
+- **Security Posture Scanner (6 Lapis)**: Halaman publik `/security-posture` dan live scanner admin `/admin/security-scanner` untuk audit TLS & HTTPS, Security Headers & Cookies (pengecualian CSRF `XSRF-TOKEN`), DNS (SPF/DMARC/CAA + pewarisan root domain & deteksi NXDOMAIN), Sensitive Files (`Range 1 KB`), Mixed Content, dan Frontend Libraries, lengkap dengan langkah perbaikan step-by-step.
+- **Keamanan SSH, Fail2ban & GeoIP**: Rincian IP gagal login (`failed_sources`), IP berhasil login (`accepted_sources`), IP yang di-ban Fail2ban, grafik tren serangan + timeline observasi, serta **GeoIP batch lookup + cache** (bendera, kode negara, dan ISP) di Dashboard, Server Detail, Weekly Report, dan Security Scanner.
+- **Health & Action Verdict + Rule Engine**: Banner kesimpulan kondisi server (`HEALTHY`, `WARNING`, `ACTION REQUIRED`, `MAINTENANCE`) di detail server, rule engine deterministik, pencatatan *occurrence*, serta *auto-recovery* saat kondisi kembali normal.
 - **Notifikasi Telegram Idempotent**: Pengiriman alert dan recovery ke Telegram melalui queue worker.
-- **Dashboard, Laporan & Audit**: Ringkasan armada di `/dashboard`, laporan mingguan (`/reports/weekly`), audit log (`/audit-logs`), serta RBAC & menu dinamis (`/access-control` dengan role `owner`, `operator`, `viewer`).
+- **Dashboard, Laporan & User CRUD**: Ringkasan armada, IP SSH, proses terberat, dan query DB aktif di `/dashboard`, laporan mingguan 7 hari dengan KPI & grafik di `/reports/weekly`, audit log (`/audit-logs`), serta **User CRUD**, RBAC, dan menu dinamis (`/access-control` dengan role `owner`, `operator`, `viewer`).
 - **Health Endpoints**: `/health/live`, `/health/ready`, dan `/health/deep`.
 
 ---
@@ -70,7 +72,7 @@ Akun default yang dibuat oleh `db:seed`:
 
 ### 4. Jalankan Aplikasi
 
-Untuk mode development (menjalankan Rust web server, queue worker, dan Vite dev server sekaligus):
+Untuk mode development (menjalankan Rust web server, queue worker, scheduler `schedule:work`, dan Vite dev server sekaligus):
 
 ```bash
 npm run dev
@@ -81,6 +83,7 @@ Atau jalankan masing-masing proses di terminal terpisah:
 ```bash
 cargo run                      # Web server
 cargo run -- queue:work        # Queue worker untuk probe & notifikasi
+cargo run -- schedule:work     # Scheduler otomatis (monitor:dispatch tiap 5 menit)
 npm run dev:vite               # Vite dev server
 ```
 
