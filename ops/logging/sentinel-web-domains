@@ -247,8 +247,11 @@ def summarize(state, use_state=True):
                                 lp["ok"] += 1
                             else:
                                 lp["failed"] += 1
-                        if rec.get("level") in ("error", "fatal") and rec.get("msg"):
-                            err_counts[str(rec["msg"])[:200]] += 1
+                        # Caddy marks ordinary 4xx access entries as level=error
+                        # with msg="handled request"; only 5xx/fatal are real errors.
+                        if status >= 500 or rec.get("level") == "fatal":
+                            label = f"HTTP {status} {clean_path}" if status else str(rec.get("msg") or "fatal")
+                            err_counts[label[:200]] += 1
                 except Exception:
                     entry["parse_errors"] += 1
 
