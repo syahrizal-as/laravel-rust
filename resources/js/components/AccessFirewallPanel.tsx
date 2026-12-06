@@ -1,5 +1,6 @@
 import { router, useForm, usePage } from '@inertiajs/react';
 import { type FormEvent, useMemo, useState } from 'react';
+import TablePagination, { usePagination } from './TablePagination';
 import type { SharedProps } from '../types';
 
 interface AccessServerItem {
@@ -178,6 +179,11 @@ export default function AccessFirewallPanel({
     const [submitting, setSubmitting] = useState<boolean>(false);
 
     const lockForm = useForm({ confirmation: '' });
+
+    const rulesPagination = usePagination(rules, 10);
+    const bannedPagination = usePagination(bannedByServer, 10);
+    const crPagination = usePagination(changeRequests, 10);
+    const eventsPagination = usePagination(events, 10);
 
     const serversBannedMyIp = useMemo(
         () => bannedByServer.filter((s) => s.banned_ips.includes(detectedIp.ip)),
@@ -507,7 +513,7 @@ export default function AccessFirewallPanel({
                                         </td>
                                     </tr>
                                 ) : (
-                                    rules.map((rule) => (
+                                    rulesPagination.paginatedItems.map((rule) => (
                                         <tr key={rule.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                                             <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
                                                 {rule.server_label}
@@ -560,6 +566,13 @@ export default function AccessFirewallPanel({
                             </tbody>
                         </table>
                     </div>
+                    <TablePagination
+                        total={rules.length}
+                        page={rulesPagination.page}
+                        pageSize={rulesPagination.pageSize}
+                        onPageChange={rulesPagination.setPage}
+                        onPageSizeChange={rulesPagination.setPageSize}
+                    />
                 </div>
 
                 {/* Banned Now per Server */}
@@ -580,7 +593,7 @@ export default function AccessFirewallPanel({
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                {bannedByServer.map((srv) => {
+                                {bannedPagination.paginatedItems.map((srv) => {
                                     const hasMine = srv.banned_ips.includes(detectedIp.ip);
                                     return (
                                         <tr key={srv.server_id}>
@@ -645,6 +658,13 @@ export default function AccessFirewallPanel({
                             </tbody>
                         </table>
                     </div>
+                    <TablePagination
+                        total={bannedByServer.length}
+                        page={bannedPagination.page}
+                        pageSize={bannedPagination.pageSize}
+                        onPageChange={bannedPagination.setPage}
+                        onPageSizeChange={bannedPagination.setPageSize}
+                    />
                 </div>
 
                 {/* Change Requests (Telegram Approval) */}
@@ -676,7 +696,7 @@ export default function AccessFirewallPanel({
                                         </td>
                                     </tr>
                                 ) : (
-                                    changeRequests.map((cr) => (
+                                    crPagination.paginatedItems.map((cr) => (
                                         <tr key={cr.id}>
                                             <td className="px-4 py-2.5 text-slate-500">{formatWib(cr.created_at)}</td>
                                             <td className="px-4 py-2.5 font-mono font-medium">{cr.kind}</td>
@@ -705,6 +725,13 @@ export default function AccessFirewallPanel({
                             </tbody>
                         </table>
                     </div>
+                    <TablePagination
+                        total={changeRequests.length}
+                        page={crPagination.page}
+                        pageSize={crPagination.pageSize}
+                        onPageChange={crPagination.setPage}
+                        onPageSizeChange={crPagination.setPageSize}
+                    />
                 </div>
 
                 {/* Recent Access Events */}
@@ -735,7 +762,7 @@ export default function AccessFirewallPanel({
                                         </td>
                                     </tr>
                                 ) : (
-                                    events.map((ev) => (
+                                    eventsPagination.paginatedItems.map((ev) => (
                                         <tr key={ev.id}>
                                             <td className="px-4 py-2.5 text-slate-500">{formatWib(ev.created_at)}</td>
                                             <td className="px-4 py-2.5 font-mono font-medium">{ev.action}</td>
@@ -763,6 +790,13 @@ export default function AccessFirewallPanel({
                             </tbody>
                         </table>
                     </div>
+                    <TablePagination
+                        total={events.length}
+                        page={eventsPagination.page}
+                        pageSize={eventsPagination.pageSize}
+                        onPageChange={eventsPagination.setPage}
+                        onPageSizeChange={eventsPagination.setPageSize}
+                    />
                 </div>
             </div>
 

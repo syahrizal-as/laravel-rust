@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 import { IpGeoBadge, type IpGeoMap } from '../../components/IpGeoBadge';
+import TablePagination, { usePagination } from '../../components/TablePagination';
 import AppLayout from '../../layouts/AppLayout';
 
 interface AuditLogRow {
@@ -49,6 +50,7 @@ function formatWib(raw: string): string {
 export default function AuditLogsIndex({ logs, actors = {}, ipGeo = {}, filters }: AuditLogsIndexProps) {
     const [action, setAction] = useState(filters.action ?? '');
     const [targetType, setTargetType] = useState(filters.target_type ?? '');
+    const pagination = usePagination(logs, 15);
 
     const applyFilter = (e: FormEvent) => {
         e.preventDefault();
@@ -112,7 +114,7 @@ export default function AuditLogsIndex({ logs, actors = {}, ipGeo = {}, filters 
                                         </td>
                                     </tr>
                                 ) : (
-                                    logs.map((log) => {
+                                    pagination.paginatedItems.map((log) => {
                                         const actor = log.actor_id ? actors[String(log.actor_id)] : undefined;
                                         return (
                                             <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -162,6 +164,13 @@ export default function AuditLogsIndex({ logs, actors = {}, ipGeo = {}, filters 
                             </tbody>
                         </table>
                     </div>
+                    <TablePagination
+                        total={logs.length}
+                        page={pagination.page}
+                        pageSize={pagination.pageSize}
+                        onPageChange={pagination.setPage}
+                        onPageSizeChange={pagination.setPageSize}
+                    />
                 </div>
             </div>
         </AppLayout>

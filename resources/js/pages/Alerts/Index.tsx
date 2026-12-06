@@ -1,5 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
+import TablePagination, { usePagination } from '../../components/TablePagination';
 import AppLayout from '../../layouts/AppLayout';
 import type { AlertItem, ServerItem } from '../../types';
 
@@ -33,6 +34,7 @@ export default function AlertsIndex({ alerts, servers, filters }: AlertsIndexPro
     };
 
     const serverMap = new Map(servers.map((s) => [s.id, s.label]));
+    const pagination = usePagination(alerts, 15);
 
     return (
         <AppLayout title="Alert Center">
@@ -104,7 +106,7 @@ export default function AlertsIndex({ alerts, servers, filters }: AlertsIndexPro
                                     </td>
                                 </tr>
                             ) : (
-                                alerts.map((alert) => (
+                                pagination.paginatedItems.map((alert) => (
                                     <tr key={alert.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                                         <td className="px-5 py-3 font-mono text-xs uppercase">
                                             <span
@@ -143,6 +145,13 @@ export default function AlertsIndex({ alerts, servers, filters }: AlertsIndexPro
                             )}
                         </tbody>
                     </table>
+                    <TablePagination
+                        total={alerts.length}
+                        page={pagination.page}
+                        pageSize={pagination.pageSize}
+                        onPageChange={pagination.setPage}
+                        onPageSizeChange={pagination.setPageSize}
+                    />
                 </div>
             </div>
         </AppLayout>

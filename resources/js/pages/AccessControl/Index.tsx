@@ -1,6 +1,7 @@
 import { router, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 import AccessFirewallPanel, { type AccessFirewallData } from '../../components/AccessFirewallPanel';
+import TablePagination, { usePagination } from '../../components/TablePagination';
 import AppLayout from '../../layouts/AppLayout';
 import type { NavMenuItem } from '../../types';
 
@@ -101,6 +102,35 @@ export default function AccessControlIndex({
     const [editingPerm, setEditingPerm] = useState<PermissionItem | null>(null);
     const [showMenuForm, setShowMenuForm] = useState(false);
     const [editingMenu, setEditingMenu] = useState<NavMenuItem | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<{
+        type: 'role' | 'permission' | 'menu';
+        id: number;
+        label: string;
+    } | null>(null);
+    const [deleting, setDeleting] = useState(false);
+
+    const usersPagination = usePagination(users, 10);
+    const permissionsPagination = usePagination(permissions, 10);
+    const menusPagination = usePagination(menus, 10);
+
+    const executeDelete = () => {
+        if (!deleteTarget || deleting) return;
+        setDeleting(true);
+        const endpoint =
+            deleteTarget.type === 'role'
+                ? `/access-control/roles/${deleteTarget.id}`
+                : deleteTarget.type === 'permission'
+                  ? `/access-control/permissions/${deleteTarget.id}`
+                  : `/access-control/menus/${deleteTarget.id}`;
+
+        router.delete(endpoint, {
+            preserveScroll: true,
+            onFinish: () => {
+                setDeleting(false);
+                setDeleteTarget(null);
+            },
+        });
+    };
 
     const roleForm = useForm({ name: '', description: '' });
     const permForm = useForm({ name: '', description: '' });
@@ -660,7 +690,7 @@ export default function AccessControlIndex({
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                                        {users.map((u) => {
+                                        {usersPagination.paginatedItems.map((u) => {
                                             const isSelf = u.id === currentUserId;
                                             return (
                                                 <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
@@ -727,6 +757,13 @@ export default function AccessControlIndex({
                                     </tbody>
                                 </table>
                             </div>
+                            <TablePagination
+                                total={users.length}
+                                page={usersPagination.page}
+                                pageSize={usersPagination.pageSize}
+                                onPageChange={usersPagination.setPage}
+                                onPageSizeChange={usersPagination.setPageSize}
+                            />
                         </section>
 
                         <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
@@ -916,16 +953,13 @@ export default function AccessControlIndex({
                                                         ) && (
                                                             <button
                                                                 type="button"
-                                                                onClick={() => {
-                                                                    if (confirm(`Delete role ${role.name}?`)) {
-                                                                        router.delete(
-                                                                            `/access-control/roles/${role.id}`,
-                                                                            {
-                                                                                preserveScroll: true,
-                                                                            },
-                                                                        );
-                                                                    }
-                                                                }}
+                                                                onClick={() =>
+                                                                    setDeleteTarget({
+                                                                        type: 'role',
+                                                                        id: role.id,
+                                                                        label: role.name,
+                                                                    })
+                                                                }
                                                                 className="text-rose-600 hover:underline dark:text-rose-400"
                                                             >
                                                                 del
@@ -938,7 +972,7 @@ export default function AccessControlIndex({
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                                        {permissions.map((perm) => (
+                                        {permissionsPagination.paginatedItems.map((perm) => (
                                             <tr key={perm.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
                                                 <td className="py-3 pr-4">
                                                     <div className="font-mono text-xs text-sky-600 dark:text-sky-300">
@@ -989,16 +1023,13 @@ export default function AccessControlIndex({
                                                         {perm.name !== 'roles.manage' && (
                                                             <button
                                                                 type="button"
-                                                                onClick={() => {
-                                                                    if (confirm(`Delete permission ${perm.name}?`)) {
-                                                                        router.delete(
-                                                                            `/access-control/permissions/${perm.id}`,
-                                                                            {
-                                                                                preserveScroll: true,
-                                                                            },
-                                                                        );
-                                                                    }
-                                                                }}
+                                                                onClick={() =>
+                                                                    setDeleteTarget({
+                                                                        type: 'permission',
+                                                                        id: perm.id,
+                                                                        label: perm.name,
+                                                                    })
+                                                                }
                                                                 className="text-rose-600 hover:underline dark:text-rose-400"
                                                             >
                                                                 Delete
@@ -1011,6 +1042,13 @@ export default function AccessControlIndex({
                                     </tbody>
                                 </table>
                             </div>
+                            <TablePagination
+                                total={permissions.length}
+                                page={permissionsPagination.page}
+                                pageSize={permissionsPagination.pageSize}
+                                onPageChange={permissionsPagination.setPage}
+                                onPageSizeChange={permissionsPagination.setPageSize}
+                            />
                         </section>
 
                         <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
@@ -1154,7 +1192,7 @@ export default function AccessControlIndex({
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                                        {menus.map((menu) => (
+                                        {menusPagination.paginatedItems.map((menu) => (
                                             <tr key={menu.id}>
                                                 <td className="py-2.5 pr-4 font-mono text-xs text-slate-500 dark:text-slate-400">
                                                     {menu.sort_order}
@@ -1202,13 +1240,13 @@ export default function AccessControlIndex({
                                                         </button>
                                                         <button
                                                             type="button"
-                                                            onClick={() => {
-                                                                if (confirm(`Delete menu ${menu.title}?`)) {
-                                                                    router.delete(`/access-control/menus/${menu.id}`, {
-                                                                        preserveScroll: true,
-                                                                    });
-                                                                }
-                                                            }}
+                                                            onClick={() =>
+                                                                setDeleteTarget({
+                                                                    type: 'menu',
+                                                                    id: menu.id,
+                                                                    label: menu.title,
+                                                                })
+                                                            }
                                                             className="text-rose-600 hover:underline dark:text-rose-400"
                                                         >
                                                             Delete
@@ -1220,10 +1258,57 @@ export default function AccessControlIndex({
                                     </tbody>
                                 </table>
                             </div>
+                            <TablePagination
+                                total={menus.length}
+                                page={menusPagination.page}
+                                pageSize={menusPagination.pageSize}
+                                onPageChange={menusPagination.setPage}
+                                onPageSizeChange={menusPagination.setPageSize}
+                            />
                         </section>
                     </div>
                 )}
             </div>
+
+            {deleteTarget && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+                    <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                        <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                            Konfirmasi Hapus{' '}
+                            {deleteTarget.type === 'role'
+                                ? 'Role'
+                                : deleteTarget.type === 'permission'
+                                  ? 'Permission'
+                                  : 'Menu'}
+                        </h3>
+                        <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                            Apakah Anda yakin ingin menghapus{' '}
+                            <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                                {deleteTarget.label}
+                            </span>
+                            ? Tindakan ini tidak dapat dibatalkan.
+                        </p>
+                        <div className="mt-5 flex justify-end gap-3">
+                            <button
+                                type="button"
+                                disabled={deleting}
+                                onClick={() => setDeleteTarget(null)}
+                                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="button"
+                                disabled={deleting}
+                                onClick={executeDelete}
+                                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {deleting ? 'Menghapus...' : 'Ya, Hapus'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </AppLayout>
     );
 }

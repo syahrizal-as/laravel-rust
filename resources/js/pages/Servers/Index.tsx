@@ -1,5 +1,6 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
+import TablePagination, { usePagination } from '../../components/TablePagination';
 import AppLayout from '../../layouts/AppLayout';
 import type { ServerItem } from '../../types';
 
@@ -23,6 +24,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
     const [showCreate, setShowCreate] = useState(false);
     const [search, setSearch] = useState(filters.q ?? '');
     const [lifecycle, setLifecycle] = useState(filters.lifecycle ?? '');
+    const pagination = usePagination(servers, 15);
 
     const { data, setData, post, processing, errors, reset } = useForm({
         label: '',
@@ -222,7 +224,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                                     </td>
                                 </tr>
                             ) : (
-                                servers.map((srv) => (
+                                pagination.paginatedItems.map((srv) => (
                                     <tr key={srv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                                         <td className="px-5 py-3.5 font-medium text-slate-900 dark:text-white">
                                             <Link
@@ -255,6 +257,13 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                             )}
                         </tbody>
                     </table>
+                    <TablePagination
+                        total={servers.length}
+                        page={pagination.page}
+                        pageSize={pagination.pageSize}
+                        onPageChange={pagination.setPage}
+                        onPageSizeChange={pagination.setPageSize}
+                    />
                 </div>
             </div>
         </AppLayout>
