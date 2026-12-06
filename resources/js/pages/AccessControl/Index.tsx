@@ -91,6 +91,24 @@ export default function AccessControlIndex({
     const [telegramMsg, setTelegramMsg] = useState<{ ok: boolean; text: string } | null>(null);
     const [showBotToken, setShowBotToken] = useState(false);
     const [dispatchingAll, setDispatchingAll] = useState(false);
+    const [showRoleForm, setShowRoleForm] = useState(false);
+    const [editingRole, setEditingRole] = useState<RoleItem | null>(null);
+    const [showPermForm, setShowPermForm] = useState(false);
+    const [editingPerm, setEditingPerm] = useState<PermissionItem | null>(null);
+    const [showMenuForm, setShowMenuForm] = useState(false);
+    const [editingMenu, setEditingMenu] = useState<NavMenuItem | null>(null);
+
+    const roleForm = useForm({ name: '', description: '' });
+    const permForm = useForm({ name: '', description: '' });
+    const menuForm = useForm({
+        title: '',
+        route_name: '',
+        href: '',
+        icon: 'shield-check',
+        permission_name: '',
+        sort_order: 55,
+        is_active: true,
+    });
 
     const telegramForm = useForm({
         bot_token: '',
@@ -661,14 +679,162 @@ export default function AccessControlIndex({
                 </section>
 
                 <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                    <div className="mb-4">
-                        <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                            Role & Permission Matrix
-                        </h2>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                            Changes take effect immediately in backend policies and dynamic sidebar navigation.
-                        </p>
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                                Role & Permission Matrix
+                            </h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Changes take effect immediately in backend policies and dynamic sidebar navigation.
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setEditingRole(null);
+                                    roleForm.setData({ name: '', description: '' });
+                                    setShowRoleForm((v) => !v);
+                                }}
+                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                                + Role
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setEditingPerm(null);
+                                    permForm.setData({ name: '', description: '' });
+                                    setShowPermForm((v) => !v);
+                                }}
+                                className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                            >
+                                + Permission
+                            </button>
+                        </div>
                     </div>
+
+                    {(showRoleForm || editingRole) && (
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                if (editingRole) {
+                                    roleForm.patch(`/access-control/roles/${editingRole.id}`, {
+                                        preserveScroll: true,
+                                        onSuccess: () => {
+                                            setEditingRole(null);
+                                            setShowRoleForm(false);
+                                            roleForm.reset();
+                                        },
+                                    });
+                                } else {
+                                    roleForm.post('/access-control/roles', {
+                                        preserveScroll: true,
+                                        onSuccess: () => {
+                                            setShowRoleForm(false);
+                                            roleForm.reset();
+                                        },
+                                    });
+                                }
+                            }}
+                            className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/60"
+                        >
+                            <input
+                                type="text"
+                                placeholder="Role name (e.g. auditor)"
+                                value={roleForm.data.name}
+                                onChange={(e) => roleForm.setData('name', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <input
+                                type="text"
+                                placeholder="Description (optional)"
+                                value={roleForm.data.description}
+                                onChange={(e) => roleForm.setData('description', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="submit"
+                                    disabled={roleForm.processing}
+                                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                                >
+                                    {editingRole ? 'Update Role' : 'Create Role'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setEditingRole(null);
+                                        setShowRoleForm(false);
+                                    }}
+                                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    {(showPermForm || editingPerm) && (
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                if (editingPerm) {
+                                    permForm.patch(`/access-control/permissions/${editingPerm.id}`, {
+                                        preserveScroll: true,
+                                        onSuccess: () => {
+                                            setEditingPerm(null);
+                                            setShowPermForm(false);
+                                            permForm.reset();
+                                        },
+                                    });
+                                } else {
+                                    permForm.post('/access-control/permissions', {
+                                        preserveScroll: true,
+                                        onSuccess: () => {
+                                            setShowPermForm(false);
+                                            permForm.reset();
+                                        },
+                                    });
+                                }
+                            }}
+                            className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/60"
+                        >
+                            <input
+                                type="text"
+                                placeholder="Permission name (e.g. billing.view)"
+                                value={permForm.data.name}
+                                onChange={(e) => permForm.setData('name', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <input
+                                type="text"
+                                placeholder="Description (optional)"
+                                value={permForm.data.description}
+                                onChange={(e) => permForm.setData('description', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="submit"
+                                    disabled={permForm.processing}
+                                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                                >
+                                    {editingPerm ? 'Update Permission' : 'Create Permission'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setEditingPerm(null);
+                                        setShowPermForm(false);
+                                    }}
+                                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </form>
+                    )}
 
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
@@ -677,9 +843,41 @@ export default function AccessControlIndex({
                                     <th className="py-3 pr-4">Permission</th>
                                     {roles.map((role) => (
                                         <th key={role.id} className="px-4 py-3 text-center font-mono">
-                                            {role.name}
+                                            <div>{role.name}</div>
+                                            <div className="mt-1 flex justify-center gap-1.5 font-sans text-[10px] font-normal normal-case">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setEditingRole(role);
+                                                        setShowRoleForm(true);
+                                                        roleForm.setData({
+                                                            name: role.name,
+                                                            description: role.description ?? '',
+                                                        });
+                                                    }}
+                                                    className="text-sky-600 hover:underline dark:text-sky-400"
+                                                >
+                                                    edit
+                                                </button>
+                                                {!['owner', 'operator', 'viewer', 'service'].includes(role.name) && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            if (confirm(`Delete role ${role.name}?`)) {
+                                                                router.delete(`/access-control/roles/${role.id}`, {
+                                                                    preserveScroll: true,
+                                                                });
+                                                            }
+                                                        }}
+                                                        className="text-rose-600 hover:underline dark:text-rose-400"
+                                                    >
+                                                        del
+                                                    </button>
+                                                )}
+                                            </div>
                                         </th>
                                     ))}
+                                    <th className="py-3 pl-4 text-right">Actions</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
@@ -712,6 +910,42 @@ export default function AccessControlIndex({
                                                 </td>
                                             );
                                         })}
+                                        <td className="py-3 pl-4 text-right text-xs">
+                                            <div className="flex justify-end gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setEditingPerm(perm);
+                                                        setShowPermForm(true);
+                                                        permForm.setData({
+                                                            name: perm.name,
+                                                            description: perm.description ?? '',
+                                                        });
+                                                    }}
+                                                    className="text-sky-600 hover:underline dark:text-sky-400"
+                                                >
+                                                    Edit
+                                                </button>
+                                                {perm.name !== 'roles.manage' && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            if (confirm(`Delete permission ${perm.name}?`)) {
+                                                                router.delete(
+                                                                    `/access-control/permissions/${perm.id}`,
+                                                                    {
+                                                                        preserveScroll: true,
+                                                                    },
+                                                                );
+                                                            }
+                                                        }}
+                                                        className="text-rose-600 hover:underline dark:text-rose-400"
+                                                    >
+                                                        Delete
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -720,9 +954,133 @@ export default function AccessControlIndex({
                 </section>
 
                 <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                    <h2 className="mb-4 text-base font-semibold text-slate-900 dark:text-white">
-                        Dynamic Navigation Registry
-                    </h2>
+                    <div className="mb-4 flex items-center justify-between gap-3">
+                        <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                            Dynamic Navigation Registry
+                        </h2>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setEditingMenu(null);
+                                menuForm.setData({
+                                    title: '',
+                                    route_name: '',
+                                    href: '',
+                                    icon: 'shield-check',
+                                    permission_name: '',
+                                    sort_order: 55,
+                                    is_active: true,
+                                });
+                                setShowMenuForm((v) => !v);
+                            }}
+                            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                        >
+                            + Menu
+                        </button>
+                    </div>
+
+                    {(showMenuForm || editingMenu) && (
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                if (editingMenu) {
+                                    menuForm.patch(`/access-control/menus/${editingMenu.id}`, {
+                                        preserveScroll: true,
+                                        onSuccess: () => {
+                                            setEditingMenu(null);
+                                            setShowMenuForm(false);
+                                            menuForm.reset();
+                                        },
+                                    });
+                                } else {
+                                    menuForm.post('/access-control/menus', {
+                                        preserveScroll: true,
+                                        onSuccess: () => {
+                                            setShowMenuForm(false);
+                                            menuForm.reset();
+                                        },
+                                    });
+                                }
+                            }}
+                            className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3 lg:grid-cols-4 dark:border-slate-800 dark:bg-slate-950/60"
+                        >
+                            <input
+                                type="text"
+                                placeholder="Title (e.g. My Access)"
+                                value={menuForm.data.title}
+                                onChange={(e) => menuForm.setData('title', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <input
+                                type="text"
+                                placeholder="Route name (e.g. access.index)"
+                                value={menuForm.data.route_name}
+                                onChange={(e) => menuForm.setData('route_name', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <input
+                                type="text"
+                                placeholder="Path (e.g. /access)"
+                                value={menuForm.data.href}
+                                onChange={(e) => menuForm.setData('href', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <input
+                                type="text"
+                                placeholder="Icon (e.g. shield-check)"
+                                value={menuForm.data.icon}
+                                onChange={(e) => menuForm.setData('icon', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <select
+                                value={menuForm.data.permission_name}
+                                onChange={(e) => menuForm.setData('permission_name', e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            >
+                                <option value="">Public (Authenticated)</option>
+                                {permissions.map((p) => (
+                                    <option key={p.id} value={p.name}>
+                                        {p.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <input
+                                type="number"
+                                placeholder="Sort order"
+                                value={menuForm.data.sort_order}
+                                onChange={(e) => menuForm.setData('sort_order', Number(e.target.value))}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                                <input
+                                    type="checkbox"
+                                    checked={menuForm.data.is_active}
+                                    onChange={(e) => menuForm.setData('is_active', e.target.checked)}
+                                />
+                                Active
+                            </label>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="submit"
+                                    disabled={menuForm.processing}
+                                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                                >
+                                    {editingMenu ? 'Update Menu' : 'Create Menu'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setEditingMenu(null);
+                                        setShowMenuForm(false);
+                                    }}
+                                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
                             <thead>
@@ -731,7 +1089,8 @@ export default function AccessControlIndex({
                                     <th className="py-2 pr-4">Title</th>
                                     <th className="py-2 pr-4">Path</th>
                                     <th className="py-2 pr-4">Required Permission</th>
-                                    <th className="py-2">Status</th>
+                                    <th className="py-2 pr-4">Status</th>
+                                    <th className="py-2 text-right">Actions</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
@@ -749,7 +1108,7 @@ export default function AccessControlIndex({
                                         <td className="py-2.5 pr-4 font-mono text-xs text-amber-600 dark:text-amber-300">
                                             {menu.permission_name ?? 'Public (Authenticated)'}
                                         </td>
-                                        <td className="py-2.5 text-xs">
+                                        <td className="py-2.5 pr-4 text-xs">
                                             <span
                                                 className={`rounded px-2 py-0.5 ${
                                                     menu.is_active
@@ -759,6 +1118,42 @@ export default function AccessControlIndex({
                                             >
                                                 {menu.is_active ? 'Active' : 'Disabled'}
                                             </span>
+                                        </td>
+                                        <td className="py-2.5 text-right text-xs">
+                                            <div className="flex justify-end gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setEditingMenu(menu);
+                                                        setShowMenuForm(true);
+                                                        menuForm.setData({
+                                                            title: menu.title,
+                                                            route_name: menu.route_name,
+                                                            href: menu.href,
+                                                            icon: menu.icon,
+                                                            permission_name: menu.permission_name ?? '',
+                                                            sort_order: menu.sort_order,
+                                                            is_active: menu.is_active,
+                                                        });
+                                                    }}
+                                                    className="text-sky-600 hover:underline dark:text-sky-400"
+                                                >
+                                                    Edit
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        if (confirm(`Delete menu ${menu.title}?`)) {
+                                                            router.delete(`/access-control/menus/${menu.id}`, {
+                                                                preserveScroll: true,
+                                                            });
+                                                        }
+                                                    }}
+                                                    className="text-rose-600 hover:underline dark:text-rose-400"
+                                                >
+                                                    Delete
+                                                </button>
+                                            </div>
                                         </td>
                                     </tr>
                                 ))}

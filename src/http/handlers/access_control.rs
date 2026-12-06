@@ -7,7 +7,7 @@ use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 use serde::Serialize;
 
-use crate::actions::dispatch_monitoring_run;
+use crate::actions::{dispatch_monitoring_run, seed_rbac};
 use crate::models::{AuditLog, Menu, MonitoringRun, Permission, RbacPolicy, Role, Server, User};
 use crate::notifications;
 
@@ -110,6 +110,8 @@ pub struct ToggleRolePermissionInput {
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
 
+    seed_rbac().await?;
+
     let roles = Role::query().order_by(Role::id.asc()).get().await?;
     let permissions = Permission::query().order_by(Permission::name.asc()).get().await?;
     let menus = Menu::query().order_by(Menu::sort_order.asc()).get().await?;
@@ -134,6 +136,12 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             cadence: "Every 5 minutes".to_owned(),
             description: "Run HTTP, TLS, TCP & SSH probes for all active (non-retired) servers".to_owned(),
             scope: "All active servers".to_owned(),
+        },
+        ScheduleEntry {
+            command: "access:expire".to_owned(),
+            cadence: "Every 1 minute".to_owned(),
+            description: "Revoke expired temporary firewall rules on target hosts".to_owned(),
+            scope: "Active access_rules".to_owned(),
         },
         ScheduleEntry {
             command: "retention:prune".to_owned(),
@@ -493,6 +501,405 @@ pub async fn dispatch_all_probes(Authenticated(user): Authenticated<User>, req: 
             "expected_jobs": run.expected_jobs,
             "trigger": run.trigger,
         })),
+        Some(req.ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct RoleInput {
+    #[transform(lowercase)]
+    #[validate(required, max_length(64))]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct PermissionInput {
+    #[transform(lowercase)]
+    #[validate(required, max_length(80))]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct MenuInput {
+    #[validate(required, max_length(80))]
+    pub title: String,
+    #[validate(required, max_length(80))]
+    pub route_name: String,
+    #[validate(required, max_length(120))]
+    pub href: String,
+    #[validate(required, max_length(60))]
+    pub icon: String,
+    #[serde(default)]
+    pub permission_name: Option<String>,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default = "default_menu_active")]
+    pub is_active: bool,
+}
+
+fn default_menu_active() -> bool {
+    true
+}
+
+pub async fn store_role(
+    Authenticated(user): Authenticated<User>,
+    input: ValidRequest<RoleInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    if Role::query()
+        .filter(Role::name.eq(input.name.as_str()))
+        .first()
+        .await?
+        .is_some()
+    {
+        invalid!(name => "Role name already exists.");
+    }
+
+    let description = input
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let role = create!(Role {
+        name: input.name.clone(),
+        description,
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.role_created",
+        "role",
+        Some(role.id.to_string()),
+        Some(serde_json::json!({ "name": role.name })),
+        Some(input.request().ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn update_role(
+    Authenticated(user): Authenticated<User>,
+    mut role: Role,
+    input: ValidRequest<RoleInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    if matches!(role.name.as_str(), "owner" | "operator" | "viewer" | "service") && input.name != role.name {
+        invalid!(name => "Cannot rename built-in system role.");
+    }
+
+    if input.name != role.name
+        && Role::query()
+            .filter(Role::name.eq(input.name.as_str()))
+            .first()
+            .await?
+            .is_some()
+    {
+        invalid!(name => "Role name already exists.");
+    }
+
+    let description = input
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let new_name = input.name.clone();
+    let req_ip = input.request().ip().to_string();
+
+    update!(role {
+        name: new_name.clone(),
+        description: description,
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.role_updated",
+        "role",
+        Some(role.id.to_string()),
+        Some(serde_json::json!({ "name": new_name })),
+        Some(req_ip),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn destroy_role(
+    Authenticated(user): Authenticated<User>,
+    role: Role,
+    req: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    if matches!(role.name.as_str(), "owner" | "operator" | "viewer" | "service") {
+        invalid!(role => "Cannot delete built-in system role.");
+    }
+
+    let role_id = role.id;
+    let role_name = role.name.clone();
+    db::query!("DELETE FROM role_has_permissions WHERE role_id = {role_id}")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM model_has_roles WHERE role_id = {role_id}")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM roles WHERE id = {role_id}").delete().await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.role_deleted",
+        "role",
+        Some(role_id.to_string()),
+        Some(serde_json::json!({ "name": role_name })),
+        Some(req.ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn store_permission(
+    Authenticated(user): Authenticated<User>,
+    input: ValidRequest<PermissionInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    if Permission::query()
+        .filter(Permission::name.eq(input.name.as_str()))
+        .first()
+        .await?
+        .is_some()
+    {
+        invalid!(name => "Permission name already exists.");
+    }
+
+    let description = input
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let perm = create!(Permission {
+        name: input.name.clone(),
+        description,
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.permission_created",
+        "permission",
+        Some(perm.id.to_string()),
+        Some(serde_json::json!({ "name": perm.name })),
+        Some(input.request().ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn update_permission(
+    Authenticated(user): Authenticated<User>,
+    mut permission: Permission,
+    input: ValidRequest<PermissionInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    if permission.name == "roles.manage" && input.name != "roles.manage" {
+        invalid!(name => "Cannot rename `roles.manage` permission.");
+    }
+
+    if input.name != permission.name
+        && Permission::query()
+            .filter(Permission::name.eq(input.name.as_str()))
+            .first()
+            .await?
+            .is_some()
+    {
+        invalid!(name => "Permission name already exists.");
+    }
+
+    let description = input
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let new_name = input.name.clone();
+    let req_ip = input.request().ip().to_string();
+
+    update!(permission {
+        name: new_name.clone(),
+        description: description,
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.permission_updated",
+        "permission",
+        Some(permission.id.to_string()),
+        Some(serde_json::json!({ "name": new_name })),
+        Some(req_ip),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn destroy_permission(
+    Authenticated(user): Authenticated<User>,
+    permission: Permission,
+    req: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    if permission.name == "roles.manage" {
+        invalid!(permission => "Cannot delete `roles.manage` permission.");
+    }
+
+    let perm_id = permission.id;
+    let perm_name = permission.name.clone();
+    db::query!("DELETE FROM role_has_permissions WHERE permission_id = {perm_id}")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM permissions WHERE id = {perm_id}")
+        .delete()
+        .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.permission_deleted",
+        "permission",
+        Some(perm_id.to_string()),
+        Some(serde_json::json!({ "name": perm_name })),
+        Some(req.ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn store_menu(
+    Authenticated(user): Authenticated<User>,
+    input: ValidRequest<MenuInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    let permission_name = input
+        .permission_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let menu = create!(Menu {
+        parent_id: None,
+        title: input.title.clone(),
+        route_name: input.route_name.clone(),
+        href: input.href.clone(),
+        icon: input.icon.clone(),
+        permission_name,
+        sort_order: input.sort_order,
+        is_active: input.is_active,
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.menu_created",
+        "menu",
+        Some(menu.id.to_string()),
+        Some(serde_json::json!({ "title": menu.title, "href": menu.href })),
+        Some(input.request().ip().to_string()),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn update_menu(
+    Authenticated(user): Authenticated<User>,
+    mut menu: Menu,
+    input: ValidRequest<MenuInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    let permission_name = input
+        .permission_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let title = input.title.clone();
+    let route_name = input.route_name.clone();
+    let href = input.href.clone();
+    let icon = input.icon.clone();
+    let sort_order = input.sort_order;
+    let is_active = input.is_active;
+    let req_ip = input.request().ip().to_string();
+
+    update!(menu {
+        title: title.clone(),
+        route_name: route_name,
+        href: href.clone(),
+        icon: icon,
+        permission_name: permission_name,
+        sort_order: sort_order,
+        is_active: is_active,
+    })
+    .await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.menu_updated",
+        "menu",
+        Some(menu.id.to_string()),
+        Some(serde_json::json!({ "title": title, "href": href, "is_active": is_active })),
+        Some(req_ip),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn destroy_menu(
+    Authenticated(user): Authenticated<User>,
+    menu: Menu,
+    req: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(RbacPolicy::manage_roles, ()).await?;
+
+    let menu_id = menu.id;
+    let menu_title = menu.title.clone();
+    db::query!("DELETE FROM menus WHERE id = {menu_id}").delete().await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "rbac.menu_deleted",
+        "menu",
+        Some(menu_id.to_string()),
+        Some(serde_json::json!({ "title": menu_title })),
         Some(req.ip().to_string()),
     )
     .await?;

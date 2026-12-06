@@ -47,6 +47,21 @@ pub fn routes(route: &mut Router) {
 
         route.get("/access-control", access_control::index);
         route.post("/access-control/role-permissions", access_control::toggle_permission);
+        route.post("/access-control/roles", access_control::store_role);
+        route.patch("/access-control/roles/{role}", access_control::update_role);
+        route.delete("/access-control/roles/{role}", access_control::destroy_role);
+        route.post("/access-control/permissions", access_control::store_permission);
+        route.patch(
+            "/access-control/permissions/{permission}",
+            access_control::update_permission,
+        );
+        route.delete(
+            "/access-control/permissions/{permission}",
+            access_control::destroy_permission,
+        );
+        route.post("/access-control/menus", access_control::store_menu);
+        route.patch("/access-control/menus/{menu}", access_control::update_menu);
+        route.delete("/access-control/menus/{menu}", access_control::destroy_menu);
         route.post("/access-control/users", access_control::store_user);
         route.patch("/access-control/users/{user}", access_control::update_user);
         route.delete("/access-control/users/{user}", access_control::destroy_user);
