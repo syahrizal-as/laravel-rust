@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
+import { IpGeoBadge, type IpGeoMap } from '../../components/IpGeoBadge';
 import AppLayout from '../../layouts/AppLayout';
 
 interface AuditLogRow {
@@ -13,15 +14,39 @@ interface AuditLogRow {
     created_at: string;
 }
 
+interface ActorInfo {
+    name: string;
+    email: string;
+}
+
 interface AuditLogsIndexProps {
     logs: AuditLogRow[];
+    actors?: Record<string, ActorInfo>;
+    ipGeo?: IpGeoMap;
     filters: {
         action?: string | null;
         target_type?: string | null;
     };
 }
 
-export default function AuditLogsIndex({ logs, filters }: AuditLogsIndexProps) {
+function formatWib(raw: string): string {
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) {
+        return raw;
+    }
+    return `${parsed.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+    })} WIB`;
+}
+
+export default function AuditLogsIndex({ logs, actors = {}, ipGeo = {}, filters }: AuditLogsIndexProps) {
     const [action, setAction] = useState(filters.action ?? '');
     const [targetType, setTargetType] = useState(filters.target_type ?? '');
 
@@ -45,67 +70,98 @@ export default function AuditLogsIndex({ logs, filters }: AuditLogsIndexProps) {
                         type="text"
                         value={action}
                         onChange={(e) => setAction(e.target.value)}
-                        placeholder="Filter action (e.g. server.created)"
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-white"
+                        placeholder="Filter action (e.g. auth.login, server.created)"
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                     />
                     <input
                         type="text"
                         value={targetType}
                         onChange={(e) => setTargetType(e.target.value)}
-                        placeholder="Target type (e.g. server, alert)"
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-white"
+                        placeholder="Target type (e.g. user, server, alert)"
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                     />
                     <button
                         type="submit"
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                        className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-600"
                     >
                         Filter
                     </button>
                 </form>
 
                 <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                    <table className="w-full text-left text-sm">
-                        <thead>
-                            <tr className="border-b border-slate-800 text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                <th className="px-5 py-3">Timestamp (UTC)</th>
-                                <th className="px-5 py-3">Action</th>
-                                <th className="px-5 py-3">Actor</th>
-                                <th className="px-5 py-3">Target</th>
-                                <th className="px-5 py-3">Changed Fields (Sanitized)</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                            {logs.length === 0 ? (
-                                <tr>
-                                    <td
-                                        colSpan={5}
-                                        className="px-5 py-8 text-center text-sm text-slate-500 dark:text-slate-400"
-                                    >
-                                        No audit records found.
-                                    </td>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                            <thead>
+                                <tr className="border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                    <th className="px-5 py-3">Timestamp (WIB)</th>
+                                    <th className="px-5 py-3">Action</th>
+                                    <th className="px-5 py-3">Actor</th>
+                                    <th className="px-5 py-3">IP Address</th>
+                                    <th className="px-5 py-3">Target</th>
+                                    <th className="px-5 py-3">Details / Changed Fields</th>
                                 </tr>
-                            ) : (
-                                logs.map((log) => (
-                                    <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                        <td className="px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                            {log.created_at}
-                                        </td>
-                                        <td className="px-5 py-3 font-mono text-xs text-emerald-300">{log.action}</td>
-                                        <td className="px-5 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
-                                            {log.actor_id ? `User #${log.actor_id}` : 'System'}
-                                        </td>
-                                        <td className="px-5 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
-                                            {log.target_type}
-                                            {log.target_id ? `#${log.target_id}` : ''}
-                                        </td>
-                                        <td className="px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                            {log.changed_fields ? JSON.stringify(log.changed_fields) : '—'}
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                                {logs.length === 0 ? (
+                                    <tr>
+                                        <td
+                                            colSpan={6}
+                                            className="px-5 py-8 text-center text-sm text-slate-500 dark:text-slate-400"
+                                        >
+                                            No audit records found.
                                         </td>
                                     </tr>
-                                ))
-                            )}
-                        </tbody>
-                    </table>
+                                ) : (
+                                    logs.map((log) => {
+                                        const actor = log.actor_id ? actors[String(log.actor_id)] : undefined;
+                                        return (
+                                            <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                                    {formatWib(log.created_at)}
+                                                </td>
+                                                <td className="px-5 py-3 font-mono text-xs font-semibold text-sky-600 dark:text-sky-300">
+                                                    {log.action}
+                                                </td>
+                                                <td className="px-5 py-3 text-xs">
+                                                    {actor ? (
+                                                        <div>
+                                                            <div className="font-medium text-slate-900 dark:text-white">
+                                                                {actor.name}
+                                                            </div>
+                                                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                                                {actor.email}
+                                                            </div>
+                                                        </div>
+                                                    ) : (
+                                                        <span className="font-mono text-slate-600 dark:text-slate-300">
+                                                            {log.actor_id ? `User #${log.actor_id}` : 'System'}
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
+                                                    {log.ip_address ? (
+                                                        <span className="inline-flex items-center gap-1.5">
+                                                            <span>{log.ip_address}</span>
+                                                            <IpGeoBadge geo={ipGeo[log.ip_address]} />
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-slate-400">—</span>
+                                                    )}
+                                                </td>
+                                                <td className="px-5 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
+                                                    {log.target_type}
+                                                    {log.target_id ? `#${log.target_id}` : ''}
+                                                </td>
+                                                <td className="max-w-md break-all px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                                    {log.changed_fields ? JSON.stringify(log.changed_fields) : '—'}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
         </AppLayout>

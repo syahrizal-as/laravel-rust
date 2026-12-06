@@ -48,7 +48,10 @@ pub async fn login(auth: Auth<User>, form: ValidRequest<LoginInput>) -> laravel:
             "auth.login_denied",
             "user",
             Some(user.id.to_string()),
-            Some(serde_json::json!({ "reason": "inactive_or_service_account" })),
+            Some(serde_json::json!({
+                "email": user.email,
+                "reason": "inactive_or_service_account",
+            })),
             Some(ip),
         )
         .await?;
@@ -68,7 +71,10 @@ pub async fn login(auth: Auth<User>, form: ValidRequest<LoginInput>) -> laravel:
         "auth.login",
         "user",
         Some(user.id.to_string()),
-        None,
+        Some(serde_json::json!({
+            "email": user.email,
+            "name": user.name,
+        })),
         Some(ip),
     )
     .await?;

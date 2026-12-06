@@ -36,7 +36,7 @@ impl AuditLog {
     ) -> laravel::Result<Self> {
         let sanitized = changed_fields.map(sanitize_json_value);
 
-        create!(AuditLog {
+        let log = create!(AuditLog {
             actor_id,
             action: action.into(),
             target_type: target_type.into(),
@@ -45,7 +45,36 @@ impl AuditLog {
             ip_address,
             created_at: laravel::now(),
         })
-        .await
+        .await?;
+
+        if log.action != "telegram.test_sent" {
+            let action = log.action.clone();
+            let actor = log
+                .actor_id
+                .map(|id| format!("User #{id}"))
+                .unwrap_or_else(|| "System".to_string());
+            let target = match &log.target_id {
+                Some(id) if !id.is_empty() => format!("{} ({id})", log.target_type),
+                _ => log.target_type.clone(),
+            };
+            let ip = log.ip_address.clone().unwrap_or_else(|| "-".to_string());
+            let details = log
+                .changed_fields
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap_or_default())
+                .filter(|s| !s.is_empty() && s != "null" && s != "{}")
+                .unwrap_or_else(|| "-".to_string());
+            let timestamp = log.created_at.to_string();
+
+            tokio::spawn(async move {
+                let msg = format!(
+                    "[JagaServer Audit]\nAction: {action}\nActor: {actor}\nTarget: {target}\nIP: {ip}\nDetails: {details}\nTime: {timestamp}"
+                );
+                let _ = crate::notifications::send_test_message(&msg).await;
+            });
+        }
+
+        Ok(log)
     }
 }
 
