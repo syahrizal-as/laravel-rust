@@ -665,6 +665,26 @@ pub async fn store_rule(
 
 pub async fn destroy_rule(
     Authenticated(user): Authenticated<User>,
+    rule: AccessRule,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    let method = request.method().to_string();
+    let path = request.path().to_owned();
+    let ip = detect_client_ip(&request).ip;
+    match destroy_rule_inner(user, rule, session, request).await {
+        Ok(res) => Ok(res),
+        Err(err) => {
+            let err_str = err.to_string();
+            tracing::error!(error = %err_str, path = %path, "destroy_rule failed");
+            spawn_telegram(format!("🚨 Detail error {method} {path} (IP {ip}): {err_str}"));
+            Err(err)
+        }
+    }
+}
+
+async fn destroy_rule_inner(
+    user: User,
     mut rule: AccessRule,
     session: Session,
     request: Request,
