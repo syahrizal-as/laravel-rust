@@ -466,8 +466,8 @@ export default function Dashboard({
                                                         </span>
                                                     )}
                                                 </td>
-                                                <td className="px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                                    {srv.last_observed_at ?? 'No telemetry yet'}
+                                                <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                                    {srv.last_observed_at ? formatObservedWib(srv.last_observed_at) : 'No telemetry yet'}
                                                 </td>
                                             </tr>
                                         );
@@ -810,7 +810,7 @@ export default function Dashboard({
                                         {alert.title}
                                     </Link>
                                     <span className="font-mono text-slate-500 dark:text-slate-400">
-                                        {alert.resolved_at}
+                                        {formatObservedWib(alert.resolved_at)}
                                     </span>
                                 </li>
                             ))}

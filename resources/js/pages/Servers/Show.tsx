@@ -391,7 +391,7 @@ export default function ServerShow({
                                     {latestAny ? latestAny.status.toUpperCase() : 'NO TELEMETRY'}
                                 </div>
                                 <div className="mt-0.5 font-mono text-[11px] text-slate-400">
-                                    {latestAny ? `${latestAny.duration_ms} ms` : server.hostname}
+                                    {latestAny ? `${latestAny.duration_ms} ms · ${formatObservedWib(latestAny.observed_at)}` : server.hostname}
                                 </div>
                                 {latestAny?.reason_code && (
                                     <div className="mt-1 font-mono text-[11px] text-rose-500 dark:text-rose-400">
@@ -1188,7 +1188,7 @@ export default function ServerShow({
                                                     return (
                                                         <tr key={probe.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                                                             <td className="whitespace-nowrap px-5 py-2.5 text-slate-600 dark:text-slate-300">
-                                                                {probe.observed_at}
+                                                                {formatObservedWib(probe.observed_at)}
                                                             </td>
                                                             <td className="px-5 py-2.5 text-right font-semibold text-amber-600 dark:text-amber-300">
                                                                 {failedCount}
@@ -1266,8 +1266,8 @@ export default function ServerShow({
                                             <td className="px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
                                                 {JSON.stringify(probe.sanitized_evidence)}
                                             </td>
-                                            <td className="px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                                {probe.observed_at}
+                                            <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                                {formatObservedWib(probe.observed_at)}
                                             </td>
                                         </tr>
                                     ))
@@ -1428,7 +1428,7 @@ export default function ServerShow({
                                                 {win.reason}
                                             </div>
                                             <div className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                                {win.starts_at} → {win.ends_at}
+                                                {formatObservedWib(win.starts_at)} → {formatObservedWib(win.ends_at)}
                                             </div>
                                         </li>
                                     ))}

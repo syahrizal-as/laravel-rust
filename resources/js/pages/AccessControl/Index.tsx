@@ -60,6 +60,21 @@ interface AccessControlProps {
     recentRuns: MonitoringRunItem[];
 }
 
+function formatWib(raw: string | null | undefined): string {
+    if (!raw) return 'Never';
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    return `${parsed.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+    })} WIB`;
+}
+
 export default function AccessControlIndex({
     users,
     currentUserId,
@@ -355,7 +370,7 @@ export default function AccessControlIndex({
                                 <span className="font-mono">
                                     #{recentRuns[0].id} ({recentRuns[0].trigger}) · {recentRuns[0].status} ·{' '}
                                     {recentRuns[0].completed_jobs}/{recentRuns[0].expected_jobs} checks ·{' '}
-                                    {recentRuns[0].started_at}
+                                    {formatWib(recentRuns[0].started_at)}
                                 </span>
                             </div>
                         )}
@@ -617,7 +632,7 @@ export default function AccessControlIndex({
                                                 </span>
                                             </td>
                                             <td className="py-2.5 pr-4 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                                {u.last_login_at ?? 'Never'}
+                                                {u.last_login_at ? formatWib(u.last_login_at) : 'Never'}
                                             </td>
                                             <td className="py-2.5 text-right">
                                                 <div className="inline-flex items-center gap-2">
