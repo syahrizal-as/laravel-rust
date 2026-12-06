@@ -681,9 +681,10 @@ pub async fn destroy_rule(
         let rule_ip = rule.ip.clone();
         let rule_port = rule.port;
         let rule_status = rule.status.clone();
-        laravel::db::query!("DELETE FROM access_rules WHERE id = {rule_id}")
-            .delete()
+        laravel::db::query!("UPDATE access_events SET rule_id = NULL WHERE rule_id = {rule_id}")
+            .update()
             .await?;
+        AccessRule::query().filter(AccessRule::id.eq(rule_id)).delete().await?;
 
         AuditLog::record(
             Some(user.id),

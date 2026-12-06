@@ -663,7 +663,7 @@ pub async fn destroy_role(
     db::query!("DELETE FROM role_has_permissions WHERE role_id = {role_id}")
         .delete()
         .await?;
-    db::query!("DELETE FROM model_has_roles WHERE role_id = {role_id}")
+    db::query!("DELETE FROM user_roles WHERE role_id = {role_id}")
         .delete()
         .await?;
     db::query!("DELETE FROM roles WHERE id = {role_id}").delete().await?;
