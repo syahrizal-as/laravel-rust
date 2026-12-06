@@ -227,8 +227,8 @@ export default function WeeklyReport({ report, ipGeo = {} }: WeeklyReportProps) 
                                                 {row.label}
                                             </span>
                                             <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                                RAM {row.avg_ram_used_pct !== null ? `${ram.toFixed(1)}%` : 'N/A'} · Disk{' '}
-                                                {row.latest_disk_pct !== null ? `${disk.toFixed(0)}%` : 'N/A'}
+                                                RAM {row.avg_ram_used_pct !== null ? `${ram.toFixed(1)}%` : 'N/A'} ·
+                                                Disk {row.latest_disk_pct !== null ? `${disk.toFixed(0)}%` : 'N/A'}
                                             </span>
                                         </div>
                                         <div className="space-y-1">

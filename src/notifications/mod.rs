@@ -277,12 +277,7 @@ pub async fn answer_callback_query(
     Ok(())
 }
 
-pub async fn edit_telegram_message(
-    bot_token: &str,
-    chat_id: &str,
-    message_id: i64,
-    text: &str,
-) -> Result<(), String> {
+pub async fn edit_telegram_message(bot_token: &str, chat_id: &str, message_id: i64, text: &str) -> Result<(), String> {
     let url = format!("https://api.telegram.org/bot{bot_token}/editMessageText");
     let response = client::post(&url)
         .json(json!({

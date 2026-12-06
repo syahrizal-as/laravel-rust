@@ -7,8 +7,7 @@ use laravel::validation::{ValidRequest, invalid};
 use crate::geoip;
 use crate::http::handlers::server_probes::ensure_default_checks_for_server;
 use crate::models::{
-    Alert, AuditLog, CheckDefinition, Endpoint, MaintenanceWindow, ProbeResult, Server, ServerCheck, ServerPolicy,
-    User,
+    Alert, AuditLog, CheckDefinition, Endpoint, MaintenanceWindow, ProbeResult, Server, ServerCheck, ServerPolicy, User,
 };
 
 #[laravel::query]

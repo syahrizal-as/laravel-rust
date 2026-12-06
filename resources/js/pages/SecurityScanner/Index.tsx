@@ -59,7 +59,7 @@ export default function SecurityScannerIndex({ discoveredDomains, scanResult }: 
 
     const copyFix = (idx: number, text: string) => {
         if (typeof navigator !== 'undefined' && navigator.clipboard) {
-            navigator.clipboard.writeText(text);
+            void navigator.clipboard.writeText(text);
             setCopiedIdx(idx);
             setTimeout(() => setCopiedIdx(null), 1500);
         }

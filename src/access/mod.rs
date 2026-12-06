@@ -64,11 +64,7 @@ fn ipv6_in_cidr(ip: Ipv6Addr, net_str: &str, prefix: u8) -> bool {
     let Ok(net) = Ipv6Addr::from_str(net_str) else {
         return false;
     };
-    let mask = if prefix == 0 {
-        0
-    } else {
-        u128::MAX << (128 - prefix)
-    };
+    let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
     (u128::from(ip) & mask) == (u128::from(net) & mask)
 }
 
@@ -114,9 +110,7 @@ pub fn validate_single_ip(raw: &str) -> Result<IpAddr, String> {
 
     let normalized = if let Some((addr_part, prefix_part)) = trimmed.split_once('/') {
         let addr = IpAddr::from_str(addr_part).map_err(|_| "Format IP tidak valid.".to_owned())?;
-        let prefix: u8 = prefix_part
-            .parse()
-            .map_err(|_| "CIDR prefix tidak valid.".to_owned())?;
+        let prefix: u8 = prefix_part.parse().map_err(|_| "CIDR prefix tidak valid.".to_owned())?;
         match addr {
             IpAddr::V4(_) if prefix == 32 => addr_part,
             IpAddr::V6(_) if prefix == 128 => addr_part,
@@ -289,7 +283,10 @@ mod tests {
     fn validates_single_ips_and_rejects_subnets_and_unspecified() {
         assert_eq!(validate_single_ip("36.70.1.10").unwrap().to_string(), "36.70.1.10");
         assert_eq!(validate_single_ip("36.70.1.10/32").unwrap().to_string(), "36.70.1.10");
-        assert_eq!(validate_single_ip("2001:db8::1/128").unwrap().to_string(), "2001:db8::1");
+        assert_eq!(
+            validate_single_ip("2001:db8::1/128").unwrap().to_string(),
+            "2001:db8::1"
+        );
 
         assert!(validate_single_ip("").is_err());
         assert!(validate_single_ip("0.0.0.0").is_err());

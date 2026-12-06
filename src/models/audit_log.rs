@@ -77,8 +77,7 @@ impl AuditLog {
                     let msg = format!(
                         "[JagaServer Audit]\nAction: {action}\nActor: {actor}\nTarget: {target}\nIP: {ip}\nDetails: {details}\nTime: {timestamp}"
                     );
-                    if let Err(err) =
-                        crate::notifications::send_telegram_with_config(&bot_token, &chat_id, &msg).await
+                    if let Err(err) = crate::notifications::send_telegram_with_config(&bot_token, &chat_id, &msg).await
                     {
                         tracing::error!(
                             action = %action,

@@ -87,10 +87,7 @@ async fn access_expire_command(console: &mut Console) -> laravel::Result<()> {
                 })
                 .await?;
 
-                let msg = format!(
-                    "❌ Expire {}:{} di {} gagal: {}",
-                    rule.ip, rule.port, server.label, err
-                );
+                let msg = format!("❌ Expire {}:{} di {} gagal: {}", rule.ip, rule.port, server.label, err);
                 let _ = notifications::send_test_message(&msg).await;
 
                 AuditLog::record(
@@ -121,10 +118,7 @@ async fn access_expire_command(console: &mut Console) -> laravel::Result<()> {
 
 /// Unlock the Access Control page from the server CLI.
 #[command("access:unlock")]
-async fn access_unlock_command(
-    console: &mut Console,
-    reason: String,
-) -> laravel::Result<()> {
+async fn access_unlock_command(console: &mut Console, reason: String) -> laravel::Result<()> {
     let trimmed = reason.trim();
     if trimmed.is_empty() {
         console.error("--reason must not be empty.");
@@ -198,7 +192,12 @@ async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::Resul
             let Some(server) = server else {
                 return Ok((false, "Server tidak ditemukan".to_owned()));
             };
-            let ip = cr.payload.get("ip").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+            let ip = cr
+                .payload
+                .get("ip")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
             let port = cr.payload.get("port").and_then(|v| v.as_i64()).unwrap_or(22) as i32;
             let ttl_str = cr.payload.get("ttl").and_then(|v| v.as_str()).unwrap_or("24h");
             let reason = cr.payload.get("reason").and_then(|v| v.as_str()).map(ToOwned::to_owned);
@@ -268,7 +267,12 @@ async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::Resul
                 return Ok((false, "Server tidak ditemukan".to_owned()));
             };
             let rule_id = cr.payload.get("rule_id").and_then(|v| v.as_i64()).unwrap_or(0);
-            let ip = cr.payload.get("ip").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+            let ip = cr
+                .payload
+                .get("ip")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
             let port = cr.payload.get("port").and_then(|v| v.as_i64()).unwrap_or(22) as i32;
 
             let mut event = create!(AccessEvent {
@@ -384,8 +388,9 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
                     let decision = parts[2];
 
                     let Some(mut cr) = ChangeRequest::find(cr_id).await? else {
-                        let _ = notifications::answer_callback_query(&bot_token, cq_id, "Request tidak ditemukan.", true)
-                            .await;
+                        let _ =
+                            notifications::answer_callback_query(&bot_token, cq_id, "Request tidak ditemukan.", true)
+                                .await;
                         continue;
                     };
 
@@ -406,8 +411,9 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
                             result: Some("Expired before decision".to_owned()),
                         })
                         .await?;
-                        let _ = notifications::answer_callback_query(&bot_token, cq_id, "Request sudah kedaluwarsa.", true)
-                            .await;
+                        let _ =
+                            notifications::answer_callback_query(&bot_token, cq_id, "Request sudah kedaluwarsa.", true)
+                                .await;
                         continue;
                     }
 
@@ -422,10 +428,11 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
 
                         let final_text = format!("❌ Rejected: Change Request #{} ({})", cr.id, cr.kind);
                         if let Some(msg_id) = cr.telegram_message_id {
-                            let _ = notifications::edit_telegram_message(&bot_token, &chat_id, msg_id, &final_text)
-                                .await;
+                            let _ =
+                                notifications::edit_telegram_message(&bot_token, &chat_id, msg_id, &final_text).await;
                         }
-                        let _ = notifications::answer_callback_query(&bot_token, cq_id, "Request ditolak.", false).await;
+                        let _ =
+                            notifications::answer_callback_query(&bot_token, cq_id, "Request ditolak.", false).await;
 
                         AuditLog::record(
                             cr.requested_by,
@@ -447,8 +454,13 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
                         })
                         .await?;
 
-                        let _ = notifications::answer_callback_query(&bot_token, cq_id, "Disetujui, mengeksekusi...", false)
-                            .await;
+                        let _ = notifications::answer_callback_query(
+                            &bot_token,
+                            cq_id,
+                            "Disetujui, mengeksekusi...",
+                            false,
+                        )
+                        .await;
 
                         let (ok, summary) = apply_approved_change_request(&mut cr).await?;
                         update!(cr {

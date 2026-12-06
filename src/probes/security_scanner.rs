@@ -63,10 +63,7 @@ pub fn normalize_and_validate_domain(raw: &str) -> Result<String, &'static str> 
     if d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || d.ends_with(".internal") {
         return Err("Localhost and internal domains are blocked.");
     }
-    if !d
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-    {
+    if !d.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
         return Err("Domain contains invalid characters.");
     }
 
@@ -399,10 +396,12 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
                                 severity: "high".to_owned(),
                                 title: format!("Cookie `{cookie_name}` missing Secure flag"),
                                 evidence: format!("Set-Cookie: {cookie_name}=... lacks `; Secure`"),
-                                remediation: "Set `SESSION_SECURE_COOKIE=true` and add `; Secure` to cookies.".to_owned(),
+                                remediation: "Set `SESSION_SECURE_COOKIE=true` and add `; Secure` to cookies."
+                                    .to_owned(),
                                 steps: vec![
                                     "Buka konfigurasi session aplikasi (.env / config/session.php).".to_owned(),
-                                    "Aktifkan `SESSION_SECURE_COOKIE=true` agar cookie hanya dikirim lewat HTTPS.".to_owned(),
+                                    "Aktifkan `SESSION_SECURE_COOKIE=true` agar cookie hanya dikirim lewat HTTPS."
+                                        .to_owned(),
                                     "Clear config cache aplikasi dan uji login ulang.".to_owned(),
                                 ],
                             });
@@ -428,7 +427,8 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
                                 evidence: format!("Set-Cookie: {cookie_name}=... lacks `SameSite=Lax|Strict`"),
                                 remediation: "Add `SameSite=Lax` to session cookies.".to_owned(),
                                 steps: vec![
-                                    "Atur `same_site` pada konfigurasi session/cookie menjadi `lax` atau `strict`.".to_owned(),
+                                    "Atur `same_site` pada konfigurasi session/cookie menjadi `lax` atau `strict`."
+                                        .to_owned(),
                                     "Restart/reload aplikasi dan periksa ulang header `Set-Cookie`.".to_owned(),
                                 ],
                             });
@@ -544,14 +544,54 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
 
     // 4. Sensitive files (Range: bytes=0-1023, content-verified)
     let sensitive_paths: &[(&str, &str, &[&str], &str)] = &[
-        ("/.env", "critical", &["app_key=", "db_password=", "db_host="], "Block dotfiles in Nginx: location ~ /\\.(?!well-known) { deny all; }"),
-        ("/.env.local", "critical", &["app_key=", "db_password="], "Block dotfiles in Nginx: location ~ /\\.(?!well-known) { deny all; }"),
-        ("/.git/config", "critical", &["[core]", "[remote "], "Block .git directory in web server config."),
-        ("/.git/HEAD", "critical", &["ref: refs/"], "Block .git directory in web server config."),
-        ("/storage/logs/laravel.log", "high", &["[20", "stacktrace", "production.error"], "Ensure web root points to /public, not project root."),
-        ("/phpinfo.php", "high", &["php version", "phpinfo()"], "Remove phpinfo.php from public web root."),
-        ("/backup.zip", "high", &["pk\x03\x04"], "Remove backup archives from public web root."),
-        ("/database.sql", "critical", &["create table", "insert into", "-- mysql dump"], "Remove SQL dumps from public web root."),
+        (
+            "/.env",
+            "critical",
+            &["app_key=", "db_password=", "db_host="],
+            "Block dotfiles in Nginx: location ~ /\\.(?!well-known) { deny all; }",
+        ),
+        (
+            "/.env.local",
+            "critical",
+            &["app_key=", "db_password="],
+            "Block dotfiles in Nginx: location ~ /\\.(?!well-known) { deny all; }",
+        ),
+        (
+            "/.git/config",
+            "critical",
+            &["[core]", "[remote "],
+            "Block .git directory in web server config.",
+        ),
+        (
+            "/.git/HEAD",
+            "critical",
+            &["ref: refs/"],
+            "Block .git directory in web server config.",
+        ),
+        (
+            "/storage/logs/laravel.log",
+            "high",
+            &["[20", "stacktrace", "production.error"],
+            "Ensure web root points to /public, not project root.",
+        ),
+        (
+            "/phpinfo.php",
+            "high",
+            &["php version", "phpinfo()"],
+            "Remove phpinfo.php from public web root.",
+        ),
+        (
+            "/backup.zip",
+            "high",
+            &["pk\x03\x04"],
+            "Remove backup archives from public web root.",
+        ),
+        (
+            "/database.sql",
+            "critical",
+            &["create table", "insert into", "-- mysql dump"],
+            "Remove SQL dumps from public web root.",
+        ),
     ];
 
     let mut file_handles = Vec::with_capacity(sensitive_paths.len());
@@ -578,7 +618,8 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
                     .to_lowercase();
                 let snippet = resp.text().into_owned();
                 let lower = snippet.to_lowercase();
-                let is_html_fallback = ct.contains("text/html") && (lower.contains("<!doctype") || lower.contains("<html"));
+                let is_html_fallback =
+                    ct.contains("text/html") && (lower.contains("<!doctype") || lower.contains("<html"));
                 let matched_marker = markers.iter().any(|m| lower.contains(m));
 
                 if matched_marker && (!is_html_fallback || path == "/phpinfo.php") {
@@ -619,7 +660,8 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
                         steps: vec![
                             format!("Cari tag `{tag}` yang masih memakai URL `http://` di template/view HTML."),
                             "Ubah URL aset tersebut menjadi `https://` atau path relatif (`/assets/...`).".to_owned(),
-                            "Rebuild/deploy ulang dan verifikasi tidak ada peringatan mixed content di browser.".to_owned(),
+                            "Rebuild/deploy ulang dan verifikasi tidak ada peringatan mixed content di browser."
+                                .to_owned(),
                         ],
                     });
                     break;

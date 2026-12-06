@@ -168,10 +168,7 @@ export default function AccessIndex({
     const flashStatus = (page.props.flash as { status?: string } | undefined)?.status;
     const errors = page.props.errors ?? {};
 
-    const firstReadyServer = useMemo(
-        () => servers.find((s) => s.has_ssh_secret)?.id ?? servers[0]?.id ?? 0,
-        [servers],
-    );
+    const firstReadyServer = useMemo(() => servers.find((s) => s.has_ssh_secret)?.id ?? servers[0]?.id ?? 0, [servers]);
 
     const [serverId, setServerId] = useState<number>(firstReadyServer);
     const [targetIp, setTargetIp] = useState<string>(detectedIp.ip);
@@ -347,8 +344,8 @@ export default function AccessIndex({
                             </span>
                         </div>
                         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                            IP Anda terdeteksi: <span className="font-mono">{detectedIp.ip}</span>. Semua aksi allow &amp;
-                            unban otomatis terikat ke IP ini.
+                            IP Anda terdeteksi: <span className="font-mono">{detectedIp.ip}</span>. Semua aksi allow
+                            &amp; unban otomatis terikat ke IP ini.
                         </p>
 
                         {serversBannedMyIp.length > 0 ? (
@@ -488,9 +485,7 @@ export default function AccessIndex({
                 {/* Trusted Rules Table */}
                 <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
                     <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-                        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                            Trusted Rules
-                        </h2>
+                        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Trusted Rules</h2>
                     </div>
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
@@ -851,9 +846,7 @@ export default function AccessIndex({
                             </button>
                             <button
                                 type="button"
-                                disabled={
-                                    submitting || (confirm.type === 'lock' && lockConfirmation.trim() !== 'LOCK')
-                                }
+                                disabled={submitting || (confirm.type === 'lock' && lockConfirmation.trim() !== 'LOCK')}
                                 onClick={executeConfirm}
                                 className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
                             >

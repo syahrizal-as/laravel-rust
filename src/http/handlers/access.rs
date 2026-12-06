@@ -12,8 +12,8 @@ use laravel::validation::{ValidRequest, invalid};
 use serde::Serialize;
 
 use crate::access::{
-    ACCESS_LOCKED_SETTING_KEY, ALLOWED_PORTS, detect_client_ip, is_access_locked, port_purpose,
-    requires_approval, run_sentinel_access, ttl_seconds, validate_single_ip,
+    ACCESS_LOCKED_SETTING_KEY, ALLOWED_PORTS, detect_client_ip, is_access_locked, port_purpose, requires_approval,
+    run_sentinel_access, ttl_seconds, validate_single_ip,
 };
 use crate::models::{AccessEvent, AccessRule, AuditLog, ChangeRequest, Menu, ProbeResult, Server, User};
 use crate::notifications;
@@ -179,10 +179,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
     let server_labels: HashMap<i64, String> = servers.iter().map(|s| (s.id, s.label.clone())).collect();
 
     let users = User::query().get().await?;
-    let user_map: HashMap<i64, (String, String)> = users
-        .into_iter()
-        .map(|u| (u.id, (u.name, u.email)))
-        .collect();
+    let user_map: HashMap<i64, (String, String)> = users.into_iter().map(|u| (u.id, (u.name, u.email))).collect();
 
     let rules = AccessRule::query()
         .order_by(AccessRule::created_at.desc())
@@ -431,7 +428,9 @@ pub async fn store_rule(
         .map(ToOwned::to_owned);
 
     if needs_approval {
-        let reason = notes.clone().unwrap_or_else(|| "Memerlukan persetujuan owner".to_owned());
+        let reason = notes
+            .clone()
+            .unwrap_or_else(|| "Memerlukan persetujuan owner".to_owned());
         let nonce = generate_nonce();
         let expires_at: Timestamp = (laravel::now() + SignedDuration::from_secs(15 * 60)).into();
 
@@ -551,10 +550,7 @@ pub async fn store_rule(
 
     match run_sentinel_access(&server, &subcommand).await {
         Ok(resp) => {
-            update!(rule {
-                status: "active",
-            })
-            .await?;
+            update!(rule { status: "active" }).await?;
             update!(event {
                 result: "ok",
                 output: Some(resp.raw),
@@ -916,7 +912,10 @@ pub async fn unban(
             )
             .await?;
 
-            session.flash("status", format!("IP {} berhasil di-unban dari {}.", requester_ip, server.label));
+            session.flash(
+                "status",
+                format!("IP {} berhasil di-unban dari {}.", requester_ip, server.label),
+            );
         }
         Err(err) => {
             update!(event {
@@ -985,6 +984,9 @@ pub async fn lock(
     )
     .await?;
 
-    session.flash("status", "Access Control berhasil dikunci. Unlock hanya dapat dilakukan via CLI server.");
+    session.flash(
+        "status",
+        "Access Control berhasil dikunci. Unlock hanya dapat dilakukan via CLI server.",
+    );
     Ok(Redirect::back())
 }

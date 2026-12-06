@@ -98,7 +98,10 @@ export default function Welcome({ laravelVersion }: Props) {
                         </div>
                     </div>
 
-                    <nav className="hidden items-center gap-6 text-xs font-medium md:flex" aria-label="Public navigation">
+                    <nav
+                        className="hidden items-center gap-6 text-xs font-medium md:flex"
+                        aria-label="Public navigation"
+                    >
                         <Link href="/" className="text-[#0284c7] dark:text-[#38bdf8]">
                             Server Monitoring
                         </Link>
@@ -186,19 +189,22 @@ export default function Welcome({ laravelVersion }: Props) {
 
                     <div className="mt-12 rounded-xl border border-[#dfdfdf] bg-white p-6 dark:border-[#2e2e2e] dark:bg-[#1c1c1c]">
                         <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-[#ededed] pb-4 dark:border-[#2e2e2e]">
-                            <nav className="hidden items-center gap-6 text-xs font-medium md:flex" aria-label="Public navigation">
-                        <Link href="/" className="text-[#0284c7] dark:text-[#38bdf8]">
-                            Server Monitoring
-                        </Link>
-                        <Link
-                            href="/security-posture"
-                            className="text-[#707070] transition hover:text-[#171717] dark:text-[#9a9a9a] dark:hover:text-white"
-                        >
-                            Security Posture
-                        </Link>
-                    </nav>
+                            <nav
+                                className="hidden items-center gap-6 text-xs font-medium md:flex"
+                                aria-label="Public navigation"
+                            >
+                                <Link href="/" className="text-[#0284c7] dark:text-[#38bdf8]">
+                                    Server Monitoring
+                                </Link>
+                                <Link
+                                    href="/security-posture"
+                                    className="text-[#707070] transition hover:text-[#171717] dark:text-[#9a9a9a] dark:hover:text-white"
+                                >
+                                    Security Posture
+                                </Link>
+                            </nav>
 
-                    <div className="flex items-center gap-2.5">
+                            <div className="flex items-center gap-2.5">
                                 <span className="inline-flex h-2 w-2 rounded-full bg-[#38bdf8]" />
                                 <span className="text-sm font-medium text-[#171717] dark:text-white">
                                     Dashboard & Telemetry Preview

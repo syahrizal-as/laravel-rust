@@ -262,12 +262,7 @@ pub async fn store_user(
     }
 
     let role_name = input.role.trim();
-    if Role::query()
-        .filter(Role::name.eq(role_name))
-        .first()
-        .await?
-        .is_none()
-    {
+    if Role::query().filter(Role::name.eq(role_name)).first().await?.is_none() {
         invalid!(role => "Selected role does not exist.");
     }
 
@@ -308,10 +303,7 @@ pub async fn update_user(
     user.authorize(RbacPolicy::manage_roles, ()).await?;
 
     let email = input.email.trim().to_lowercase();
-    if let Some(existing) = User::query()
-        .filter(User::email.eq(email.as_str()))
-        .first()
-        .await?
+    if let Some(existing) = User::query().filter(User::email.eq(email.as_str())).first().await?
         && existing.id != target_user.id
     {
         invalid!(email => "Another user with this email already exists.");
@@ -322,20 +314,11 @@ pub async fn update_user(
     }
 
     let role_name = input.role.trim();
-    if Role::query()
-        .filter(Role::name.eq(role_name))
-        .first()
-        .await?
-        .is_none()
-    {
+    if Role::query().filter(Role::name.eq(role_name)).first().await?.is_none() {
         invalid!(role => "Selected role does not exist.");
     }
 
-    let new_password = input
-        .password
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let new_password = input.password.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     if let Some(pw) = new_password
         && pw.len() < 8
@@ -423,11 +406,7 @@ pub async fn save_telegram(
 ) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
 
-    let token_input = input
-        .bot_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let token_input = input.bot_token.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     let (existing_token, _) = notifications::resolve_telegram_config().await;
     if token_input.is_none() && existing_token.trim().is_empty() {
@@ -500,10 +479,7 @@ pub async fn test_telegram(Authenticated(user): Authenticated<User>, req: Reques
     Ok(Redirect::back())
 }
 
-pub async fn dispatch_all_probes(
-    Authenticated(user): Authenticated<User>,
-    req: Request,
-) -> laravel::Result<Redirect> {
+pub async fn dispatch_all_probes(Authenticated(user): Authenticated<User>, req: Request) -> laravel::Result<Redirect> {
     user.authorize(RbacPolicy::manage_roles, ()).await?;
 
     let run = dispatch_monitoring_run("manual", None, laravel::now().into()).await?;

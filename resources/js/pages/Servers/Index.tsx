@@ -225,7 +225,10 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                                 servers.map((srv) => (
                                     <tr key={srv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                                         <td className="px-5 py-3.5 font-medium text-slate-900 dark:text-white">
-                                            <Link href={`/servers/${srv.id}`} className="hover:text-sky-600 dark:hover:text-sky-300">
+                                            <Link
+                                                href={`/servers/${srv.id}`}
+                                                className="hover:text-sky-600 dark:hover:text-sky-300"
+                                            >
                                                 {srv.label}
                                             </Link>
                                         </td>

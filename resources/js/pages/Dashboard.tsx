@@ -467,7 +467,9 @@ export default function Dashboard({
                                                     )}
                                                 </td>
                                                 <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                                    {srv.last_observed_at ? formatObservedWib(srv.last_observed_at) : 'No telemetry yet'}
+                                                    {srv.last_observed_at
+                                                        ? formatObservedWib(srv.last_observed_at)
+                                                        : 'No telemetry yet'}
                                                 </td>
                                             </tr>
                                         );
@@ -569,7 +571,10 @@ export default function Dashboard({
                         ) : (
                             <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/70">
                                 {sortedAcceptedIps.map((entry) => (
-                                    <div key={entry.ip} className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs">
+                                    <div
+                                        key={entry.ip}
+                                        className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs"
+                                    >
                                         <span className="inline-flex items-center gap-2 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
                                             <span className="h-2 w-2 rounded-full bg-emerald-500" />
                                             <span>{entry.ip}</span>
@@ -615,7 +620,10 @@ export default function Dashboard({
                         ) : (
                             <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/70">
                                 {sortedFailedIps.map((entry) => (
-                                    <div key={entry.ip} className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs">
+                                    <div
+                                        key={entry.ip}
+                                        className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs"
+                                    >
                                         <div className="flex items-center gap-2">
                                             <span className="font-mono font-semibold text-slate-900 dark:text-white">
                                                 {entry.ip}
@@ -665,7 +673,8 @@ export default function Dashboard({
                     </div>
                     {heaviestProcesses.length === 0 ? (
                         <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
-                            No process telemetry yet (update remote collector from <code>ops/collector/sentinel-collector</code>).
+                            No process telemetry yet (update remote collector from{' '}
+                            <code>ops/collector/sentinel-collector</code>).
                         </div>
                     ) : (
                         <div className="overflow-x-auto">
@@ -766,7 +775,9 @@ export default function Dashboard({
                                                     {q.serverLabel}
                                                 </Link>
                                             </td>
-                                            <td className="px-5 py-2.5 text-slate-900 dark:text-white">{q.db ?? '—'}</td>
+                                            <td className="px-5 py-2.5 text-slate-900 dark:text-white">
+                                                {q.db ?? '—'}
+                                            </td>
                                             <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400">{q.user}</td>
                                             <td
                                                 className={`px-5 py-2.5 text-right font-semibold ${

@@ -27,7 +27,10 @@ async fn contract_healthy_snapshot_parses_structured_metrics() {
     assert_eq!(outcome.metrics["hostname"], "ciputat-prod");
     assert_eq!(outcome.metrics["fail2ban"]["currently_banned"], 3);
     assert_eq!(outcome.metrics["fail2ban"]["banned_ips"][0], "183.83.196.230");
-    assert_eq!(outcome.metrics["ssh_auth_summary"]["failed_sources"][0]["ip"], "183.83.196.230");
+    assert_eq!(
+        outcome.metrics["ssh_auth_summary"]["failed_sources"][0]["ip"],
+        "183.83.196.230"
+    );
     assert_eq!(outcome.metrics["ssh_auth_summary"]["failed_sources"][0]["attempts"], 3);
 }
 

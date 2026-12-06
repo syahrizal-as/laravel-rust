@@ -90,7 +90,7 @@ export default function SecurityPosture() {
 
     const copyText = (key: string, text: string) => {
         if (typeof navigator !== 'undefined' && navigator.clipboard) {
-            navigator.clipboard.writeText(text);
+            void navigator.clipboard.writeText(text);
             setCopiedKey(key);
             setTimeout(() => setCopiedKey(null), 1500);
         }
@@ -119,7 +119,10 @@ export default function SecurityPosture() {
                         </div>
                     </div>
 
-                    <nav className="hidden items-center gap-6 text-xs font-medium md:flex" aria-label="Public navigation">
+                    <nav
+                        className="hidden items-center gap-6 text-xs font-medium md:flex"
+                        aria-label="Public navigation"
+                    >
                         <Link
                             href="/"
                             className="text-slate-500 transition hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
@@ -271,7 +274,12 @@ export default function SecurityPosture() {
 
                         <div className="mt-6 grid gap-6 lg:grid-cols-12">
                             <div className="lg:col-span-4">
-                                <GaugeRing label="Posture Score" percent={62} detail="Berisiko · 6/6 lapis" higherIsBetter />
+                                <GaugeRing
+                                    label="Posture Score"
+                                    percent={62}
+                                    detail="Berisiko · 6/6 lapis"
+                                    higherIsBetter
+                                />
                             </div>
                             <div className="lg:col-span-8">
                                 <AreaTrendChart

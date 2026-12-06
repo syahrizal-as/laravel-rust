@@ -364,9 +364,7 @@ export default function AccessControlIndex({
 
                         {recentRuns.length > 0 && (
                             <div className="mt-3 text-[11px] text-slate-500 dark:text-slate-400">
-                                <span className="font-semibold text-slate-700 dark:text-slate-300">
-                                    Last Run:
-                                </span>{' '}
+                                <span className="font-semibold text-slate-700 dark:text-slate-300">Last Run:</span>{' '}
                                 <span className="font-mono">
                                     #{recentRuns[0].id} ({recentRuns[0].trigger}) · {recentRuns[0].status} ·{' '}
                                     {recentRuns[0].completed_jobs}/{recentRuns[0].expected_jobs} checks ·{' '}

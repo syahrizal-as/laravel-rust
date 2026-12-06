@@ -27,7 +27,10 @@ pub fn routes(route: &mut Router) {
         route.get("/servers/{server}", servers::show);
         route.patch("/servers/{server}", servers::update);
         route.post("/servers/{server}/endpoints", server_endpoints::store);
-        route.patch("/servers/{server}/endpoints/{endpoint}/toggle", server_endpoints::toggle);
+        route.patch(
+            "/servers/{server}/endpoints/{endpoint}/toggle",
+            server_endpoints::toggle,
+        );
         route.delete("/servers/{server}/endpoints/{endpoint}", server_endpoints::destroy);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/probe", server_probes::store);
@@ -49,7 +52,10 @@ pub fn routes(route: &mut Router) {
         route.delete("/access-control/users/{user}", access_control::destroy_user);
         route.post("/access-control/telegram", access_control::save_telegram);
         route.post("/access-control/telegram/test", access_control::test_telegram);
-        route.post("/access-control/schedules/dispatch", access_control::dispatch_all_probes);
+        route.post(
+            "/access-control/schedules/dispatch",
+            access_control::dispatch_all_probes,
+        );
 
         route.get("/access", access::index);
         route.post("/access/unban", access::unban);

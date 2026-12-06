@@ -73,10 +73,7 @@ pub async fn toggle(
 
     let ip = req.ip().to_string();
     let next_enabled = !endpoint.enabled;
-    update!(endpoint {
-        enabled: next_enabled,
-    })
-    .await?;
+    update!(endpoint { enabled: next_enabled }).await?;
 
     AuditLog::record(
         Some(user.id),

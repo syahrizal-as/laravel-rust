@@ -14,8 +14,5 @@ fn schedule(schedule: &mut Schedule) {
 
     schedule.command("retention:prune").daily().without_overlapping();
 
-    schedule
-        .command("access:expire")
-        .every_minute()
-        .without_overlapping();
+    schedule.command("access:expire").every_minute().without_overlapping();
 }

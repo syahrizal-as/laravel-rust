@@ -33,7 +33,9 @@ export function IpGeoBadge({ geo, showCountryName = false }: { geo?: GeoIpInfo; 
             className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
         >
             <span>{flag}</span>
-            <span className="font-mono">{showCountryName ? `${geo.country_code} · ${geo.country}` : geo.country_code}</span>
+            <span className="font-mono">
+                {showCountryName ? `${geo.country_code} · ${geo.country}` : geo.country_code}
+            </span>
         </span>
     );
 }
