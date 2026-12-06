@@ -12,12 +12,34 @@ pub async fn live() -> Json<serde_json::Value> {
 
 pub async fn ready() -> (StatusCode, Json<serde_json::Value>) {
     let db_ok = db::query!("SELECT 1").scalar::<i32>().await.is_ok();
-    if db_ok {
-        (StatusCode::OK, Json(json!({ "status": "ready", "database": "ok" })))
-    } else {
-        (
+    if !db_ok {
+        return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "status": "not_ready", "database": "error" })),
+        );
+    }
+
+    let phase2_rules_seeded = db::query!("SELECT 1 FROM rule_policies WHERE code = 'APP_EXCEPTION_NEW' LIMIT 1")
+        .scalar::<i32>()
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+
+    if phase2_rules_seeded {
+        (
+            StatusCode::OK,
+            Json(json!({ "status": "ready", "database": "ok", "rule_policies": "ok" })),
+        )
+    } else {
+        (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ready",
+                "database": "ok",
+                "rule_policies": "warning",
+                "warning": "APP_EXCEPTION_NEW missing; run ./mon-app sentinel:seed-checks"
+            })),
         )
     }
 }

@@ -114,9 +114,9 @@ Jalankan migrasi dan seeder sebagai user `jagaserver`:
 
 ```bash
 cd /opt/jagaserver
-sudo -u jagaserver ./mon-app migrate
-sudo -u jagaserver ./mon-app db:seed
+sudo -u jagaserver ./mon-app migrate --force
 sudo -u jagaserver ./mon-app sentinel:seed-checks
+sudo -u jagaserver ./mon-app sentinel:seed-rbac
 ```
 
 Buat akun admin utama (dan ganti/nonaktifkan akun seeder default jika perlu):
@@ -309,7 +309,10 @@ sudo certbot --nginx -d monitor.domainanda.com
    npm run build && cargo build --release
    rsync -avz target/release/mon-app public ubuntu@IP_VPS_ANDA:/opt/jagaserver/
 
-   # Di VPS
-   cd /opt/jagaserver && sudo -u jagaserver ./mon-app migrate
+   # Di VPS (idempotent pada setiap deploy)
+   cd /opt/jagaserver
+   sudo -u jagaserver ./mon-app migrate --force
+   sudo -u jagaserver ./mon-app sentinel:seed-checks
+   sudo -u jagaserver ./mon-app sentinel:seed-rbac
    sudo systemctl restart jagaserver jagaserver-queue jagaserver-scheduler
    ```
