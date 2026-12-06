@@ -308,8 +308,8 @@ export default function AccessFirewallPanel({
                 {locked && (
                     <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
                         <p className="font-semibold">
-                            Access control terkunci untuk semua server (
-                            {servers.map((s) => s.label).join(', ') || '0 server'}) — buka lewat CLI server
+                            Access control terkunci untuk semua server ({servers.map((s) => s.label).join(', ') || '0 server'}
+                            ) — buka lewat CLI server
                         </p>
                         <p className="mt-1 text-xs opacity-90">
                             Semua aksi tulis (allow, revoke, unban) dinonaktifkan sementara. Jalankan{' '}
@@ -888,8 +888,8 @@ export default function AccessFirewallPanel({
                                         ))}
                                     </ul>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        Setelah dikunci, seluruh aksi allow, revoke, dan unban di halaman ini
-                                        dinonaktifkan sampai dibuka lewat CLI server.
+                                        Setelah dikunci, seluruh aksi allow, revoke, dan unban di halaman ini dinonaktifkan
+                                        sampai dibuka lewat CLI server.
                                     </p>
                                     <input
                                         type="text"
