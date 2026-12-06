@@ -235,9 +235,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
 
 pub async fn show_domain(
     Authenticated(user): Authenticated<User>,
-    server: Server,
-    Params(domain): Params<String>,
+    Params((server_id, domain)): Params<(i64, String)>,
 ) -> laravel::Result<Page> {
+    let server = Server::find(server_id).await?.or_abort(404)?;
     user.authorize(ServerPolicy::view, &server).await?;
 
     let cutoff_24h: laravel::time::Timestamp = (laravel::now() - SignedDuration::from_hours(24)).into();
