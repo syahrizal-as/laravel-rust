@@ -48,30 +48,46 @@ impl AuditLog {
         .await?;
 
         if log.action != "telegram.test_sent" {
-            let action = log.action.clone();
-            let actor = log
-                .actor_id
-                .map(|id| format!("User #{id}"))
-                .unwrap_or_else(|| "System".to_string());
-            let target = match &log.target_id {
-                Some(id) if !id.is_empty() => format!("{} ({id})", log.target_type),
-                _ => log.target_type.clone(),
-            };
-            let ip = log.ip_address.clone().unwrap_or_else(|| "-".to_string());
-            let details = log
-                .changed_fields
-                .as_ref()
-                .map(|v| serde_json::to_string(v).unwrap_or_default())
-                .filter(|s| !s.is_empty() && s != "null" && s != "{}")
-                .unwrap_or_else(|| "-".to_string());
-            let timestamp = log.created_at.to_string();
-
-            tokio::spawn(async move {
-                let msg = format!(
-                    "[JagaServer Audit]\nAction: {action}\nActor: {actor}\nTarget: {target}\nIP: {ip}\nDetails: {details}\nTime: {timestamp}"
+            let (bot_token, chat_id) = crate::notifications::resolve_telegram_config().await;
+            if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
+                tracing::warn!(
+                    action = %log.action,
+                    "AuditLog Telegram notification skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not configured"
                 );
-                let _ = crate::notifications::send_test_message(&msg).await;
-            });
+            } else {
+                let action = log.action.clone();
+                let actor = log
+                    .actor_id
+                    .map(|id| format!("User #{id}"))
+                    .unwrap_or_else(|| "System".to_string());
+                let target = match &log.target_id {
+                    Some(id) if !id.is_empty() => format!("{} ({id})", log.target_type),
+                    _ => log.target_type.clone(),
+                };
+                let ip = log.ip_address.clone().unwrap_or_else(|| "-".to_string());
+                let details = log
+                    .changed_fields
+                    .as_ref()
+                    .map(|v| serde_json::to_string(v).unwrap_or_default())
+                    .filter(|s| !s.is_empty() && s != "null" && s != "{}")
+                    .unwrap_or_else(|| "-".to_string());
+                let timestamp = log.created_at.to_string();
+
+                tokio::spawn(async move {
+                    let msg = format!(
+                        "[JagaServer Audit]\nAction: {action}\nActor: {actor}\nTarget: {target}\nIP: {ip}\nDetails: {details}\nTime: {timestamp}"
+                    );
+                    if let Err(err) =
+                        crate::notifications::send_telegram_with_config(&bot_token, &chat_id, &msg).await
+                    {
+                        tracing::error!(
+                            action = %action,
+                            error = %err,
+                            "Failed to send AuditLog Telegram notification"
+                        );
+                    }
+                });
+            }
         }
 
         Ok(log)

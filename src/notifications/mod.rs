@@ -177,9 +177,7 @@ pub async fn resolve_telegram_config() -> (String, String) {
     (bot_token, chat_id)
 }
 
-pub async fn send_test_message(text: &str) -> Result<(), String> {
-    let (bot_token, chat_id) = resolve_telegram_config().await;
-
+pub async fn send_telegram_with_config(bot_token: &str, chat_id: &str, text: &str) -> Result<(), String> {
     if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
         return Err("TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum diisi.".to_owned());
     }
@@ -196,8 +194,15 @@ pub async fn send_test_message(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Gagal menghubungi Telegram API: {e}"))?;
 
     if !response.status().is_success() {
-        return Err(format!("Telegram API mengembalikan HTTP {}", response.status().as_u16()));
+        let status = response.status().as_u16();
+        let body = response.text();
+        return Err(format!("Telegram API mengembalikan HTTP {status}: {body}"));
     }
 
     Ok(())
+}
+
+pub async fn send_test_message(text: &str) -> Result<(), String> {
+    let (bot_token, chat_id) = resolve_telegram_config().await;
+    send_telegram_with_config(&bot_token, &chat_id, text).await
 }
