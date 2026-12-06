@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::models::{Alert, DomainEvent, IngestToken, RulePolicy, Server};
+use crate::models::{Alert, DomainEvent, DomainLogSummary, IngestToken, RulePolicy, Server};
 use crate::notifications;
 use crate::rules::compute_fingerprint;
 use crate::sanitization::sanitize_probe_text;
@@ -97,13 +97,117 @@ pub fn normalize_exception_message(msg: &str) -> String {
 fn sanitize_user_ref(raw: Option<&str>) -> Option<String> {
     let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
     if trimmed.contains('@') {
-        let digest = hex::encode(Sha256::digest(trimmed.as_bytes()));
+        let salt = std::env::var("APP_KEY").unwrap_or_else(|_| "jagaserver-user-ref-salt".to_owned());
+        let mut hasher = Sha256::new();
+        hasher.update(salt.as_bytes());
+        hasher.update(b":");
+        hasher.update(trimmed.to_lowercase().as_bytes());
+        let digest = hex::encode(hasher.finalize());
         return Some(format!("user:{}", &digest[..16]));
     }
     Some(sanitize_probe_text(trimmed, 120, 1))
 }
 
+fn parse_and_clamp_occurred_at(raw: Option<&str>, now: laravel::time::Timestamp) -> laravel::time::Timestamp {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return now;
+    };
+    let Ok(parsed) = s.parse::<laravel::time::Timestamp>() else {
+        tracing::warn!(occurred_at = %s, "invalid occurred_at format, falling back to now");
+        return now;
+    };
+    let min_allowed: laravel::time::Timestamp = (now.clone() - SignedDuration::from_hours(24)).into();
+    let max_allowed: laravel::time::Timestamp = (now.clone() + SignedDuration::from_secs(5 * 60)).into();
+    if parsed < min_allowed || parsed > max_allowed {
+        tracing::warn!(occurred_at = %s, "occurred_at out of [-24h, +5m] range, falling back to now");
+        return now;
+    }
+    parsed
+}
+
+fn extract_client_ip(headers: &HeaderMap) -> String {
+    for name in ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"] {
+        if let Some(val) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let first = val.split(',').next().unwrap_or("").trim();
+            if let Ok(ip) = IpAddr::from_str(first) {
+                return ip.to_string();
+            }
+        }
+    }
+    "unknown".to_owned()
+}
+
+fn normalize_domain_entry(raw: &str) -> String {
+    let trimmed = raw.trim().to_lowercase();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(&trimmed);
+    without_scheme
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+async fn server_owns_domain(server: &Server, domain: &str) -> laravel::Result<bool> {
+    if let Some(arr) = server.public_domains.as_array()
+        && arr
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(normalize_domain_entry)
+            .any(|d| d == domain)
+    {
+        return Ok(true);
+    }
+    let seen_in_logs = DomainLogSummary::query()
+        .filter(DomainLogSummary::server_id.eq(server.id) & DomainLogSummary::domain.eq(domain))
+        .first()
+        .await?
+        .is_some();
+    Ok(seen_in_logs)
+}
+
+fn is_unique_violation(err: &dyn std::fmt::Display) -> bool {
+    let msg = err.to_string().to_lowercase();
+    msg.contains("23505") || msg.contains("duplicate key") || msg.contains("unique constraint")
+}
+
 pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusCode, Json<Value>)> {
+    if let Some(cl) = headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        && cl > MAX_BODY_BYTES
+    {
+        return Ok((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "Payload exceeds 8 KB limit" })),
+        ));
+    }
+
+    let body_bytes = body.as_bytes();
+    if body_bytes.len() > MAX_BODY_BYTES {
+        return Ok((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "Payload exceeds 8 KB limit" })),
+        ));
+    }
+
+    let client_ip = extract_client_ip(&headers);
+    let ip_rate_key = format!("ingest:ip:{client_ip}");
+    let ip_limit = Limit::per_minute(240);
+    if rate_limit::check(&ip_rate_key, ip_limit).await?.is_err() {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "Rate limit exceeded (IP)" })),
+        ));
+    }
+    rate_limit::hit(&ip_rate_key, ip_limit).await?;
+
     let header_str = |name: &str| {
         headers
             .get(name)
@@ -169,14 +273,6 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
     }
     rate_limit::hit(&rate_key, limit).await?;
 
-    let body_bytes = body.as_bytes();
-    if body_bytes.len() > MAX_BODY_BYTES {
-        return Ok((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "Payload exceeds 8 KB limit" })),
-        ));
-    }
-
     let active_tokens = IngestToken::query()
         .filter(IngestToken::server_id.eq(server_id) & IngestToken::revoked_at.is_null())
         .get()
@@ -185,10 +281,17 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
     let mut signed_payload = Vec::with_capacity(ts_str.len() + 1 + body_bytes.len());
     signed_payload.extend_from_slice(ts_str.as_bytes());
     signed_payload.push(b'.');
-    signed_payload.extend_from_slice(&body_bytes);
+    signed_payload.extend_from_slice(body_bytes);
 
     let mut matched_token: Option<IngestToken> = None;
     for tok in active_tokens {
+        let has_events_scope = tok
+            .scopes
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("events")));
+        if !has_events_scope {
+            continue;
+        }
         let expected = hmac_sha256_hex(tok.secret_hash.as_bytes(), &signed_payload);
         if constant_time_eq(&expected, &sig_hex) {
             matched_token = Some(tok);
@@ -200,7 +303,7 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
         return Ok((StatusCode::UNAUTHORIZED, Json(json!({ "error": "Invalid signature" }))));
     };
 
-    let Ok(payload) = serde_json::from_slice::<IngestEventPayload>(&body_bytes) else {
+    let Ok(payload) = serde_json::from_slice::<IngestEventPayload>(body_bytes) else {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "error": "Invalid JSON body" })),
@@ -214,6 +317,12 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
             Json(json!({ "error": "domain is required" })),
         ));
     }
+    if !server_owns_domain(&server, &domain).await? {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Domain not registered for this server" })),
+        ));
+    }
     if !matches!(payload.kind.as_str(), "login_success" | "login_failed" | "exception") {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -221,10 +330,9 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
         ));
     }
 
-    let occurred_at_str = payload.occurred_at.as_deref().unwrap_or_default().trim().to_owned();
-    let now = laravel::now();
-    let occurred_at: laravel::time::Timestamp = now.clone().into();
-    let received_at: laravel::time::Timestamp = now.clone().into();
+    let now: laravel::time::Timestamp = laravel::now().into();
+    let occurred_at = parse_and_clamp_occurred_at(payload.occurred_at.as_deref(), now.clone());
+    let received_at = now;
 
     let user_ref = sanitize_user_ref(payload.user_ref.as_deref());
     let ip = payload
@@ -252,15 +360,13 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
         .filter(|s| !s.is_empty());
 
     let hash_input = format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         server_id,
         domain,
         payload.kind,
-        if occurred_at_str.is_empty() {
-            occurred_at.to_string()
-        } else {
-            occurred_at_str
-        },
+        ts_str,
+        user_ref.as_deref().unwrap_or(""),
+        ip.as_deref().unwrap_or(""),
         message.as_deref().unwrap_or("")
     );
     let event_hash = hex::encode(Sha256::digest(hash_input.as_bytes()));
@@ -273,7 +379,7 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
         return Ok((StatusCode::OK, Json(json!({ "ok": true, "deduplicated": true }))));
     }
 
-    let event = create!(DomainEvent {
+    let event = match create!(DomainEvent {
         server_id,
         domain: domain.clone(),
         kind: payload.kind.clone(),
@@ -286,7 +392,14 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
         severity,
         event_hash,
     })
-    .await?;
+    .await
+    {
+        Ok(event) => event,
+        Err(err) if is_unique_violation(&err) => {
+            return Ok((StatusCode::OK, Json(json!({ "ok": true, "deduplicated": true }))));
+        }
+        Err(err) => return Err(err),
+    };
 
     let _ = update!(token {
         last_used_at: Some(laravel::now()),

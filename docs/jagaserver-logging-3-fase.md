@@ -39,7 +39,7 @@ flowchart LR
 
     subgraph JAGA["JagaServer (43.157.203.242)"]
         DISP["monitor:dispatch<br/>tiap 5 menit"]
-        ING["POST /ingest/events<br/>(Fase 2)"]
+        ING["POST /api/ingest/events<br/>(Fase 2)"]
         DB[("PostgreSQL<br/>domain_log_summaries<br/>domain_events")]
         UI["UI /servers/{id}<br/>tab Domain"]
         ALERT["Alert engine<br/>+ Telegram"]
@@ -242,18 +242,19 @@ Di `/servers/{id}` tambah tab **Domain**:
 ### 5.1 Endpoint ingest
 
 ```
-POST /ingest/events
+POST /api/ingest/events
 Headers:
   Content-Type: application/json
+  User-Agent: JagaServer-Ingest/1.0
   X-Jaga-Server:  <server_id>
   X-Jaga-Timestamp: <unix seconds>
-  X-Jaga-Signature: hex(HMAC_SHA256(secret, timestamp + "." + body))
+  X-Jaga-Signature: sha256=<hex(HMAC_SHA256(sha256(secret), timestamp + "." + body))>
 Body (maks 8 KB):
 {
   "domain": "aqiqahpro.my.id",
   "kind": "login_success" | "login_failed" | "exception",
   "occurred_at": "2026-12-06T13:40:00Z",
-  "user_ref": "user:8123",          // opsional, sudah di-hash/di-pseudonymize
+  "user_ref": "user:8123",          // opsional, user id atau salted hash
   "ip": "103.x.x.x",
   "path": "/login",
   "message": "SQLSTATE[HY000] ...", // dipotong 300 char
@@ -263,9 +264,18 @@ Body (maks 8 KB):
 
 Aturan:
 - Tolak timestamp lebih dari 5 menit (replay).
-- Signature salah → 401; server tidak terdaftar → 403; rate limit 120 event/menit/server → 429.
-- Simpan `user_ref`, bukan email/nama.
-- Idempotency: `event_hash = sha256(server_id|domain|kind|occurred_at|message)` unik 10 menit.
+- `occurred_at` klien divalidasi dalam rentang `[now - 24 jam, now + 5 menit]`; jika kosong/invalid/di luar rentang, fallback ke `now`.
+- Signature salah → 401; server tidak terdaftar / domain bukan milik server → 403; rate limit (IP & 120 event/menit/server) → 429; payload > 8 KB → 413.
+- Token harus aktif (`revoked_at IS NULL`) dan memiliki scope `events`.
+- Simpan `user_ref` (disarankan user ID; email di-hash dengan salt server-side).
+- Idempotency: `event_hash = sha256(server_id|domain|kind|X-Jaga-Timestamp|user_ref|ip|message)` unik; replay persis mengembalikan `200 {"ok":true,"deduplicated":true}`, event baru `201 {"ok":true,"id":N}`.
+
+> **Catatan Cloudflare WAF (Produksi):**
+> Hostname produksi (`server.izaldev.my.id`) berada di belakang Cloudflare proxy sehingga klien non-browser default (mis. `Python-urllib` atau Guzzle tanpa User-Agent) berisiko terkena blokir **403 error 1010** (Bot/Browser Integrity Check).
+> 1. Semua klien ingest **wajib** mengirim `User-Agent: JagaServer-Ingest/1.0`.
+> 2. Di Cloudflare WAF tambahkan skip rule untuk IP server aplikasi:
+>    `http.request.uri.path eq "/api/ingest/events" and ip.src in {<IP_SERVER_APLIKASI>}`
+>    (atau gunakan hostname ingest khusus grey-cloud DNS yang dibatasi IP).
 
 ### 5.2 Sisi Laravel PHP
 
@@ -273,7 +283,7 @@ Aturan:
 
 ```php
 // .env
-JAGA_INGEST_URL=https://server.izaldev.my.id/ingest/events
+JAGA_INGEST_URL=https://server.izaldev.my.id/api/ingest/events
 JAGA_INGEST_SERVER_ID=3
 JAGA_INGEST_SECRET=...        # disimpan di secret manager, bukan git
 ```
@@ -329,14 +339,14 @@ sequenceDiagram
     participant U as User
     participant L as Laravel app
     participant Q as Queue worker
-    participant J as JagaServer /ingest
+    participant J as JagaServer /api/ingest/events
     participant DB as PostgreSQL
     participant T as Telegram
 
     U->>L: POST /login
     L->>L: Auth event / exception
     L->>Q: job (async)
-    Q->>J: POST /ingest/events + HMAC
+    Q->>J: POST /api/ingest/events + HMAC
     J->>J: validasi timestamp, signature, rate limit
     J->>DB: insert domain_events (dedup hash)
     J->>T: alert jika login_failed burst / exception baru
