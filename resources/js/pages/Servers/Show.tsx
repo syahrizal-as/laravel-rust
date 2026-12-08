@@ -105,6 +105,16 @@ function formatObservedWib(raw: string | null | undefined): string {
     })} WIB`;
 }
 
+function formatUptime(seconds: number | undefined): string {
+    if (seconds === undefined || seconds < 0) return 'N/A';
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${minutes}m`;
+    return `${minutes}m`;
+}
+
 const TAB_DESCRIPTIONS: Record<TabKey, string> = {
     overview:
         'Summary of server health, CPU/RAM/disk gauges, host/network info, SSH & Fail2ban IP overview, and systemd services.',
@@ -156,6 +166,7 @@ export default function ServerShow({
     });
 
     const updateForm = useForm({
+        label: server.label,
         hostname: server.hostname,
         provider: server.provider,
         environment: server.environment,
@@ -215,6 +226,8 @@ export default function ServerShow({
     const mem = latestSshProbe?.metrics.memory;
     const memUsedMb = mem ? Math.max(0, mem.total_mb - mem.available_mb) : null;
     const memUsedPct = mem && mem.total_mb > 0 ? (memUsedMb! / mem.total_mb) * 100 : null;
+    const memAvailPct = mem && mem.total_mb > 0 ? (mem.available_mb / mem.total_mb) * 100 : null;
+    const cpuLoadPct = load ? Math.min(load.one * 25, 100) : null;
     const rootDisk = latestSshProbe?.metrics.disks?.[0] ?? null;
     const services = latestSshProbe?.metrics.services ?? [];
     const fail2ban = latestSshProbe?.metrics.fail2ban ?? null;
@@ -439,20 +452,16 @@ export default function ServerShow({
                                 )}
                             </div>
 
-                            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                                <div className="text-xs text-slate-500 dark:text-slate-400">
-                                    CPU Load (1m / 5m / 15m)
-                                </div>
-                                <div className="mt-2 font-mono text-base font-semibold text-slate-900 dark:text-white">
-                                    {load ? `${load.one} / ${load.five} / ${load.fifteen}` : 'N/A'}
-                                </div>
-                                <div className="mt-1 font-mono text-[11px] text-slate-400">
-                                    Uptime:{' '}
-                                    {latestSshProbe?.metrics.uptime_seconds !== undefined
-                                        ? `${Math.floor(latestSshProbe.metrics.uptime_seconds / 3600)}h`
-                                        : 'N/A'}
-                                </div>
-                            </div>
+                            <GaugeRing
+                                label="CPU Load (1m)"
+                                percent={cpuLoadPct}
+                                centerText={load ? load.one.toFixed(2) : 'N/A'}
+                                detail={
+                                    load
+                                        ? `5m: ${load.five} · 15m: ${load.fifteen} · Up: ${formatUptime(latestSshProbe?.metrics.uptime_seconds)}`
+                                        : 'N/A'
+                                }
+                            />
 
                             <GaugeRing
                                 label="Memory Used"
@@ -770,28 +779,22 @@ export default function ServerShow({
                         ) : (
                             <>
                                 <div className="grid gap-4 md:grid-cols-3">
-                                    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                                            CPU Load Average
-                                        </div>
-                                        <div className="mt-2 font-mono text-lg font-semibold text-slate-900 dark:text-white">
-                                            {load ? `${load.one} / ${load.five} / ${load.fifteen}` : 'N/A'}
-                                        </div>
-                                    </div>
-                                    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                                            Memory (Available / Total)
-                                        </div>
-                                        <div className="mt-2 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
-                                            {mem ? `${mem.available_mb} / ${mem.total_mb} MB` : 'N/A'}
-                                        </div>
-                                    </div>
+                                    <GaugeRing
+                                        label="CPU Load (1m)"
+                                        percent={cpuLoadPct}
+                                        centerText={load ? load.one.toFixed(2) : 'N/A'}
+                                        detail={load ? `5m: ${load.five} · 15m: ${load.fifteen}` : 'N/A'}
+                                    />
+                                    <GaugeRing
+                                        label="Memory (Available / Total)"
+                                        percent={memAvailPct}
+                                        higherIsBetter
+                                        detail={mem ? `${mem.available_mb} / ${mem.total_mb} MB` : 'N/A'}
+                                    />
                                     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
                                         <div className="text-xs text-slate-500 dark:text-slate-400">Uptime</div>
                                         <div className="mt-2 font-mono text-lg font-semibold text-slate-900 dark:text-white">
-                                            {latestSshProbe.metrics.uptime_seconds !== undefined
-                                                ? `${Math.floor(latestSshProbe.metrics.uptime_seconds / 3600)}h`
-                                                : 'N/A'}
+                                            {formatUptime(latestSshProbe.metrics.uptime_seconds)}
                                         </div>
                                     </div>
                                 </div>
@@ -1784,6 +1787,69 @@ export default function ServerShow({
                         onSubmit={submitUpdate}
                         className="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none md:grid-cols-2"
                     >
+                        <div>
+                            <label className="block text-xs text-slate-500 dark:text-slate-400">
+                                Server Name (Label)
+                            </label>
+                            <input
+                                type="text"
+                                required
+                                disabled={!canManage}
+                                value={updateForm.data.label}
+                                onChange={(e) => updateForm.setData('label', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                            {updateForm.errors.label && (
+                                <p className="mt-1 text-xs text-rose-500 dark:text-rose-400">
+                                    {updateForm.errors.label}
+                                </p>
+                            )}
+                        </div>
+                        <div>
+                            <label className="block text-xs text-slate-500 dark:text-slate-400">Provider</label>
+                            <input
+                                type="text"
+                                required
+                                disabled={!canManage}
+                                value={updateForm.data.provider}
+                                onChange={(e) => updateForm.setData('provider', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                            {updateForm.errors.provider && (
+                                <p className="mt-1 text-xs text-rose-500 dark:text-rose-400">
+                                    {updateForm.errors.provider}
+                                </p>
+                            )}
+                        </div>
+                        <div>
+                            <label className="block text-xs text-slate-500 dark:text-slate-400">Hostname / IP</label>
+                            <input
+                                type="text"
+                                required
+                                disabled={!canManage}
+                                value={updateForm.data.hostname}
+                                onChange={(e) => updateForm.setData('hostname', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                            {updateForm.errors.hostname && (
+                                <p className="mt-1 text-xs text-rose-500 dark:text-rose-400">
+                                    {updateForm.errors.hostname}
+                                </p>
+                            )}
+                        </div>
+                        <div>
+                            <label className="block text-xs text-slate-500 dark:text-slate-400">Environment</label>
+                            <select
+                                disabled={!canManage}
+                                value={updateForm.data.environment}
+                                onChange={(e) => updateForm.setData('environment', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            >
+                                <option value="production">production</option>
+                                <option value="staging">staging</option>
+                                <option value="development">development</option>
+                            </select>
+                        </div>
                         <div>
                             <label className="block text-xs text-slate-500 dark:text-slate-400">Lifecycle Status</label>
                             <select

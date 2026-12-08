@@ -90,6 +90,8 @@ pub struct NewServerInput {
 #[laravel::input]
 #[validate(anyone)]
 pub struct UpdateServerInput {
+    #[validate(max_length(100))]
+    pub label: Option<String>,
     #[validate(required, max_length(255))]
     pub hostname: String,
     #[validate(required, max_length(64))]
@@ -449,7 +451,23 @@ pub async fn update(
     let ip = input.request().ip().to_string();
     let previous_status = server.lifecycle_status.clone();
 
+    let next_label = match input.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(lbl) if lbl != server.label => {
+            if Server::query()
+                .filter(Server::label.eq(lbl) & Server::id.ne(server.id))
+                .first()
+                .await?
+                .is_some()
+            {
+                invalid!(label => "Server label is already taken by another server.");
+            }
+            lbl.to_owned()
+        }
+        _ => server.label.clone(),
+    };
+
     update!(server {
+        label: next_label,
         hostname: input.hostname.trim().to_owned(),
         provider: input.provider.trim().to_owned(),
         environment: input.environment.clone(),

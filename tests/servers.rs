@@ -277,3 +277,63 @@ async fn owner_can_trigger_manual_probe_from_server_detail(app: Application) {
         .unwrap();
     assert!(audit.is_some());
 }
+
+#[laravel::test]
+async fn owner_can_update_server_label_and_provider(app: Application) {
+    seed_rbac().await.unwrap();
+
+    let owner = create!(User::factory() {
+        email: "owner@hermes.local",
+    })
+    .await
+    .unwrap();
+    owner.assign_role("owner").await.unwrap();
+
+    let server = create!(Server::factory() {
+        label: "Initial Name",
+        provider: "sumopod",
+    })
+    .await
+    .unwrap();
+
+    let other = create!(Server::factory() {
+        label: "Existing Name",
+        provider: "aws",
+    })
+    .await
+    .unwrap();
+
+    // Duplicate label rejected
+    app.patch(format!("/servers/{}", server.id))
+        .acting_as(&owner)
+        .json(json!({
+            "label": other.label,
+            "hostname": server.hostname,
+            "provider": "digitalocean",
+            "environment": server.environment,
+            "lifecycle_status": server.lifecycle_status,
+            "timezone": server.timezone,
+            "collector_type": server.collector_type,
+        }))
+        .await
+        .assert_invalid(&["label"]);
+
+    // Valid label & provider update
+    app.patch(format!("/servers/{}", server.id))
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Renamed Prod Server",
+            "hostname": server.hostname,
+            "provider": "digitalocean",
+            "environment": server.environment,
+            "lifecycle_status": server.lifecycle_status,
+            "timezone": server.timezone,
+            "collector_type": server.collector_type,
+        }))
+        .await
+        .assert_redirect();
+
+    let reloaded = Server::find(server.id).await.unwrap().unwrap();
+    assert_eq!(reloaded.label, "Renamed Prod Server");
+    assert_eq!(reloaded.provider, "digitalocean");
+}

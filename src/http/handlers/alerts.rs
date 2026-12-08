@@ -118,12 +118,15 @@ pub async fn index(
         }
     };
 
+    let can_resolve = user.has_permission("alerts.resolve").await?;
+
     Ok(inertia::render(
         "Alerts/Index",
         props! {
             alerts,
             servers,
             appLogs => app_logs,
+            canResolve => can_resolve,
             filters => serde_json::json!({
                 "state": filters.state,
                 "severity": filters.severity,

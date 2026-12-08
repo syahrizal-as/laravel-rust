@@ -1,6 +1,7 @@
 pub mod access;
 pub mod access_control;
 pub mod alert_acknowledgements;
+pub mod alert_bulk_resolutions;
 pub mod alert_resolutions;
 pub mod alerts;
 pub mod audit_logs;

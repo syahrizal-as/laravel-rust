@@ -2,8 +2,9 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    access, access_control, alert_acknowledgements, alert_resolutions, alerts, audit_logs, auth, dashboard, health,
-    reports, security_scanner, server_endpoints, server_maintenance, server_probes, servers, welcome,
+    access, access_control, alert_acknowledgements, alert_bulk_resolutions, alert_resolutions, alerts, audit_logs,
+    auth, dashboard, health, reports, security_scanner, server_endpoints, server_maintenance, server_probes, servers,
+    welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -42,6 +43,7 @@ pub fn routes(route: &mut Router) {
         );
 
         route.get("/alerts", alerts::index);
+        route.post("/alerts/bulk-resolve", alert_bulk_resolutions::store);
         route.get("/alerts/{alert}", alerts::show);
         route.post("/alerts/{alert}/acknowledge", alert_acknowledgements::store);
         route.post("/alerts/{alert}/resolve", alert_resolutions::store);

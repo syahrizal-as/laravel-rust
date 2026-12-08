@@ -343,6 +343,7 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|s| IpAddr::from_str(s).ok())
+        .or_else(|| IpAddr::from_str(&client_ip).ok())
         .map(|a| a.to_string());
     let path = payload
         .path

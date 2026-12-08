@@ -44,8 +44,8 @@ async fn owner_can_login_see_all_dynamic_menus_and_logout(app: Application) {
         .assert_inertia()
         .component("Dashboard")
         .equals("auth.user.email", "owner@hermes.local")
-        .has("navigation.5")
-        .missing("navigation.6");
+        .has("navigation.6")
+        .missing("navigation.7");
 
     let login_audit = AuditLog::query()
         .filter(AuditLog::action.eq("auth.login"))
@@ -86,8 +86,8 @@ async fn viewer_receives_filtered_dynamic_menus_and_is_denied_write_access(app: 
         .assert_ok()
         .assert_inertia()
         .component("Dashboard")
-        .has("navigation.3")
-        .missing("navigation.4");
+        .has("navigation.4")
+        .missing("navigation.5");
 
     app.get("/access-control").acting_as(&viewer).await.assert_forbidden();
 
