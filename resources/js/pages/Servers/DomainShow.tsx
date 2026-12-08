@@ -1,4 +1,5 @@
 import { Link } from '@inertiajs/react';
+import { useState } from 'react';
 import TablePagination, { usePagination } from '../../components/TablePagination';
 import AppLayout from '../../layouts/AppLayout';
 import type { ServerItem } from '../../types';
@@ -56,9 +57,13 @@ function formatWib(raw: string | null | undefined): string {
 }
 
 export default function DomainShow({ server, domain, summaries, events = [] }: DomainShowProps) {
-    const pagination = usePagination(summaries, 15);
+    const [selectedErrorRow, setSelectedErrorRow] = useState<DomainSummaryRow | null>(null);
+    const visibleSummaries = summaries.filter(
+        (row) => !(row.source === 'nginx' && row.requests === 0 && row.status_4xx === 0 && row.status_5xx === 0),
+    );
+    const pagination = usePagination(visibleSummaries, 15);
     const eventsPagination = usePagination(events, 15);
-    const latest = summaries[0];
+    const latest = visibleSummaries[0] ?? summaries[0];
 
     return (
         <AppLayout title={`Domain: ${domain} — ${server.label}`}>
@@ -183,12 +188,26 @@ export default function DomainShow({ server, domain, summaries, events = [] }: D
                                                           .map((tp) => `${tp.path} (${tp.count}x)`)
                                                           .join(', ')}
                                             </td>
-                                            <td className="max-w-xs truncate px-4 py-2.5 font-mono text-rose-600 dark:text-rose-300">
-                                                {(row.top_errors ?? []).length === 0
-                                                    ? '-'
-                                                    : row.top_errors
-                                                          .map((e) => `[${e.count}x] ${e.message}`)
-                                                          .join('; ')}
+                                            <td className="max-w-xs px-4 py-2.5 font-mono text-rose-600 dark:text-rose-300">
+                                                {(row.top_errors ?? []).length === 0 ? (
+                                                    '-'
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSelectedErrorRow(row)}
+                                                        className="flex max-w-xs items-center gap-1.5 text-left hover:underline"
+                                                        title="Klik untuk lihat detail error lengkap"
+                                                    >
+                                                        <span className="truncate">
+                                                            {row.top_errors
+                                                                .map((e) => `[${e.count}x] ${e.message}`)
+                                                                .join('; ')}
+                                                        </span>
+                                                        <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                                                            Detail
+                                                        </span>
+                                                    </button>
+                                                )}
                                             </td>
                                         </tr>
                                     ))
@@ -197,7 +216,7 @@ export default function DomainShow({ server, domain, summaries, events = [] }: D
                         </table>
                     </div>
                     <TablePagination
-                        total={summaries.length}
+                        total={visibleSummaries.length}
                         page={pagination.page}
                         pageSize={pagination.pageSize}
                         onPageChange={pagination.setPage}
@@ -258,6 +277,62 @@ export default function DomainShow({ server, domain, summaries, events = [] }: D
                     />
                 </div>
             </div>
+
+            {selectedErrorRow && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="error-detail-title"
+                    onClick={() => setSelectedErrorRow(null)}
+                >
+                    <div
+                        className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+                            <div>
+                                <h3
+                                    id="error-detail-title"
+                                    className="text-base font-semibold text-slate-900 dark:text-white"
+                                >
+                                    Detail Top Errors — {domain}
+                                </h3>
+                                <p className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                    Window: {formatWib(selectedErrorRow.window_start)} · Source:{' '}
+                                    {selectedErrorRow.source} · Requests: {selectedErrorRow.requests} (4xx:{' '}
+                                    {selectedErrorRow.status_4xx}, 5xx: {selectedErrorRow.status_5xx})
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setSelectedErrorRow(null)}
+                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                            >
+                                Tutup
+                            </button>
+                        </div>
+
+                        <div className="mt-4 max-h-96 space-y-3 overflow-y-auto">
+                            {selectedErrorRow.top_errors.map((err, idx) => (
+                                <div
+                                    key={idx}
+                                    className="rounded-xl border border-rose-500/25 bg-rose-500/5 p-3.5 dark:bg-rose-950/20"
+                                >
+                                    <div className="mb-1 flex items-center justify-between">
+                                        <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                                            {err.count}x occurrences
+                                        </span>
+                                    </div>
+                                    <pre className="whitespace-pre-wrap break-words font-mono text-xs text-slate-800 dark:text-slate-200">
+                                        {err.message}
+                                    </pre>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            )}
         </AppLayout>
     );
 }

@@ -302,3 +302,89 @@ async fn alert_center_rbac_enforces_acknowledge_and_resolve_policies(app: Applic
         .unwrap();
     assert!(audit.is_some());
 }
+
+#[laravel::test]
+async fn owner_can_bulk_resolve_open_alerts_and_viewer_is_denied(app: Application) {
+    seed_rbac().await.unwrap();
+    seed_rule_policies().await.unwrap();
+
+    let server = create!(Server::factory() {
+        label: "Bulk Target",
+    })
+    .await
+    .unwrap();
+    let policy = app::models::RulePolicy::query()
+        .filter(app::models::RulePolicy::code.eq("HTTP_DOWN"))
+        .first()
+        .await
+        .unwrap()
+        .unwrap();
+
+    let a1 = create!(Alert {
+        server_id: server.id,
+        rule_policy_id: policy.id,
+        rule_code: "HTTP_DOWN",
+        resource_key: "http:1",
+        fingerprint: "fp-bulk-1",
+        state: "open",
+        severity: "critical",
+        title: "Endpoint 1 down",
+        reason_code: "HTTP_5XX",
+        first_seen_at: laravel::now(),
+        last_seen_at: laravel::now(),
+    })
+    .await
+    .unwrap();
+
+    let a2 = create!(Alert {
+        server_id: server.id,
+        rule_policy_id: policy.id,
+        rule_code: "HTTP_DOWN",
+        resource_key: "http:2",
+        fingerprint: "fp-bulk-2",
+        state: "acknowledged",
+        severity: "warning",
+        title: "Endpoint 2 slow",
+        reason_code: "HTTP_SLOW",
+        first_seen_at: laravel::now(),
+        last_seen_at: laravel::now(),
+    })
+    .await
+    .unwrap();
+
+    let viewer = create!(User::factory() {
+        email: "viewer@hermes.local",
+    })
+    .await
+    .unwrap();
+    viewer.assign_role("viewer").await.unwrap();
+
+    app.post("/alerts/bulk-resolve")
+        .acting_as(&viewer)
+        .json(json!({ "alert_ids": [a1.id, a2.id] }))
+        .await
+        .assert_forbidden();
+
+    let owner = create!(User::factory() {
+        email: "owner@hermes.local",
+    })
+    .await
+    .unwrap();
+    owner.assign_role("owner").await.unwrap();
+
+    app.post("/alerts/bulk-resolve")
+        .acting_as(&owner)
+        .json(json!({ "alert_ids": [a1.id, a2.id] }))
+        .await
+        .assert_redirect();
+
+    assert_eq!(Alert::find(a1.id).await.unwrap().unwrap().state, "resolved");
+    assert_eq!(Alert::find(a2.id).await.unwrap().unwrap().state, "resolved");
+
+    let audit = AuditLog::query()
+        .filter(AuditLog::action.eq("alert.bulk_resolved"))
+        .first()
+        .await
+        .unwrap();
+    assert!(audit.is_some());
+}

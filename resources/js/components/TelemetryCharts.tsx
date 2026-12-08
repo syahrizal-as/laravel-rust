@@ -243,9 +243,10 @@ interface GaugeRingProps {
     percent: number | null;
     detail: string;
     higherIsBetter?: boolean;
+    centerText?: string;
 }
 
-export function GaugeRing({ label, percent, detail, higherIsBetter = false }: GaugeRingProps) {
+export function GaugeRing({ label, percent, detail, higherIsBetter = false, centerText }: GaugeRingProps) {
     const safePct = percent !== null ? Math.min(Math.max(percent, 0), 100) : 0;
     const radius = 26;
     const circumference = 2 * Math.PI * radius;
@@ -293,7 +294,7 @@ export function GaugeRing({ label, percent, detail, higherIsBetter = false }: Ga
                     />
                 </svg>
                 <div className="absolute inset-0 flex items-center justify-center font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                    {percent !== null ? `${Math.round(safePct)}%` : 'N/A'}
+                    {centerText ?? (percent !== null ? `${Math.round(safePct)}%` : 'N/A')}
                 </div>
             </div>
             <div>
