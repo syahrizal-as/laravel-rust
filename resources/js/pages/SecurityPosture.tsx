@@ -1,6 +1,7 @@
 import { Head, Link, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import { AreaTrendChart, GaugeRing } from '../components/TelemetryCharts';
+import { type ThreatHuntingData, ThreatHuntingView } from '../components/ThreatHuntingView';
 import { useTheme } from '../hooks/useTheme';
 import type { SharedProps } from '../types';
 
@@ -82,11 +83,15 @@ const SAMPLE_FINDINGS = [
     },
 ];
 
-export default function SecurityPosture() {
+export default function SecurityPosture({ threatHunting }: { threatHunting?: ThreatHuntingData | null }) {
     const { auth } = usePage<SharedProps>().props;
     const { theme, toggleTheme } = useTheme();
     const [domainInput, setDomainInput] = useState('portal-internal.contoh.id');
     const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+    if (threatHunting) {
+        return <ThreatHuntingView data={threatHunting} />;
+    }
 
     const copyText = (key: string, text: string) => {
         if (typeof navigator !== 'undefined' && navigator.clipboard) {
