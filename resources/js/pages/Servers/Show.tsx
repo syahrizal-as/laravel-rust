@@ -1,9 +1,10 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 import { IpGeoBadge, type IpGeoMap } from '../../components/IpGeoBadge';
+import { defaultS3Config, S3ConfigFields } from '../../components/S3ConfigFields';
 import { AreaTrendChart, GaugeRing, LiveRefreshBar } from '../../components/TelemetryCharts';
 import AppLayout from '../../layouts/AppLayout';
-import type { AlertItem, EndpointItem, MaintenanceWindowItem, ServerItem } from '../../types';
+import type { AlertItem, EndpointItem, MaintenanceWindowItem, S3Config, ServerItem } from '../../types';
 
 interface ProbeResultItem {
     id: number;
@@ -175,6 +176,7 @@ export default function ServerShow({
         owner_team: server.owner_team ?? '',
         collector_type: server.collector_type,
         secret_reference: server.secret_reference ?? '',
+        s3_config: defaultS3Config(server.s3_config) as S3Config,
         ssh_port: sshPort,
         public_domains: server.public_domains,
         tags: server.tags,
@@ -218,10 +220,16 @@ export default function ServerShow({
 
     const submitUpdate = (e: FormEvent) => {
         e.preventDefault();
+        updateForm.transform((formData) => ({
+            ...formData,
+            s3_config: formData.collector_type === 's3' ? formData.s3_config : undefined,
+        }));
         updateForm.patch(`/servers/${server.id}`, { preserveScroll: true });
     };
 
     const latestAny = recentProbes[0] ?? null;
+    const latestS3Probe = recentProbes.find((p) => typeof p.metrics?.bucket === 'string') ?? null;
+    const s3Cfg = defaultS3Config(server.s3_config);
     const load = latestSshProbe?.metrics.load_avg;
     const mem = latestSshProbe?.metrics.memory;
     const memUsedMb = mem ? Math.max(0, mem.total_mb - mem.available_mb) : null;
@@ -591,6 +599,123 @@ export default function ServerShow({
                                     </div>
                                 </dl>
                             </section>
+
+                            {server.collector_type === 's3' && (
+                                <section className="rounded-xl border border-sky-200 bg-white p-5 shadow-sm dark:border-sky-900/60 dark:bg-slate-900/70 dark:shadow-none">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                                Object Storage (S3)
+                                            </h2>
+                                            <span className="rounded bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-700 ring-1 ring-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:ring-sky-900">
+                                                S3 · {s3Cfg.addressing_style}
+                                            </span>
+                                        </div>
+                                        {latestS3Probe && (
+                                            <span
+                                                className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                                                    latestS3Probe.status === 'success'
+                                                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                                        : latestS3Probe.status === 'warning'
+                                                          ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                                          : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                                }`}
+                                            >
+                                                {latestS3Probe.status}
+                                                {latestS3Probe.reason_code ? ` · ${latestS3Probe.reason_code}` : ''}
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    {latestS3Probe?.metrics.freshness_verified === false && (
+                                        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                                            Kesegaran backup belum bisa diverifikasi (
+                                            <span className="font-mono">freshness_verified=false</span>). Pastikan
+                                            kredensial memiliki izin <span className="font-mono">s3:ListBucket</span>.
+                                        </div>
+                                    )}
+
+                                    <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+                                        <div>
+                                            <dt className="text-slate-500 dark:text-slate-400">Endpoint</dt>
+                                            <dd className="mt-0.5 font-mono text-slate-900 dark:text-white">
+                                                https://{server.hostname}:{s3Cfg.port}
+                                            </dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-slate-500 dark:text-slate-400">Bucket / Region</dt>
+                                            <dd className="mt-0.5 font-mono text-slate-900 dark:text-white">
+                                                {s3Cfg.bucket || '-'} ({s3Cfg.region})
+                                            </dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-slate-500 dark:text-slate-400">Prefix</dt>
+                                            <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                {s3Cfg.prefix || '(root)'}
+                                            </dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-slate-500 dark:text-slate-400">Threshold</dt>
+                                            <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                max {Math.round(s3Cfg.max_object_age_seconds / 3600)}h · min{' '}
+                                                {s3Cfg.min_object_count} obj
+                                            </dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-slate-500 dark:text-slate-400">Latency / Probe</dt>
+                                            <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                {latestS3Probe ? `${latestS3Probe.duration_ms} ms` : '-'}
+                                            </dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-slate-500 dark:text-slate-400">Secret File</dt>
+                                            <dd className="mt-0.5 truncate font-mono text-slate-700 dark:text-slate-300">
+                                                {server.secret_reference
+                                                    ? 'file:///... (configured)'
+                                                    : 'not configured'}
+                                            </dd>
+                                        </div>
+                                        {latestS3Probe && typeof latestS3Probe.metrics.latest_key === 'string' && (
+                                            <>
+                                                <div className="col-span-2 sm:col-span-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+                                                    <dt className="text-slate-500 dark:text-slate-400">
+                                                        Object Terbaru
+                                                    </dt>
+                                                    <dd className="mt-0.5 break-all font-mono text-slate-900 dark:text-white">
+                                                        {String(latestS3Probe.metrics.latest_key)}
+                                                    </dd>
+                                                </div>
+                                                <div>
+                                                    <dt className="text-slate-500 dark:text-slate-400">Umur Object</dt>
+                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                        {typeof latestS3Probe.metrics.latest_age_seconds === 'number'
+                                                            ? `${Math.floor(latestS3Probe.metrics.latest_age_seconds / 3600)}j ${Math.floor((latestS3Probe.metrics.latest_age_seconds % 3600) / 60)}m`
+                                                            : '-'}
+                                                    </dd>
+                                                </div>
+                                                <div>
+                                                    <dt className="text-slate-500 dark:text-slate-400">Ukuran</dt>
+                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                        {typeof latestS3Probe.metrics.latest_size_bytes === 'number'
+                                                            ? `${(latestS3Probe.metrics.latest_size_bytes / (1024 * 1024)).toFixed(2)} MB`
+                                                            : '-'}
+                                                    </dd>
+                                                </div>
+                                                <div>
+                                                    <dt className="text-slate-500 dark:text-slate-400">
+                                                        Jumlah Object
+                                                    </dt>
+                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                        {typeof latestS3Probe.metrics.object_count === 'number'
+                                                            ? latestS3Probe.metrics.object_count
+                                                            : '-'}
+                                                    </dd>
+                                                </div>
+                                            </>
+                                        )}
+                                    </dl>
+                                </section>
+                            )}
 
                             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
                                 <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
@@ -1870,6 +1995,19 @@ export default function ServerShow({
                             </select>
                         </div>
                         <div>
+                            <label className="block text-xs text-slate-500 dark:text-slate-400">Collector Method</label>
+                            <select
+                                disabled={!canManage}
+                                value={updateForm.data.collector_type}
+                                onChange={(e) => updateForm.setData('collector_type', e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            >
+                                <option value="ssh">ssh (read-only allowlist)</option>
+                                <option value="http_only">http_only</option>
+                                <option value="s3">s3 (object storage)</option>
+                            </select>
+                        </div>
+                        <div>
                             <label className="block text-xs text-slate-500 dark:text-slate-400">
                                 Secret Reference (must use file://)
                             </label>
@@ -1877,7 +2015,11 @@ export default function ServerShow({
                                 type="text"
                                 disabled={!canManage}
                                 value={updateForm.data.secret_reference}
-                                placeholder="file:///home/jagaserver/.ssh/id_ed25519_jagaserver"
+                                placeholder={
+                                    updateForm.data.collector_type === 's3'
+                                        ? 'file:///etc/jagaserver/secrets/idcloud-serverekauto.json'
+                                        : 'file:///home/jagaserver/.ssh/id_ed25519_jagaserver'
+                                }
                                 onChange={(e) => updateForm.setData('secret_reference', e.target.value)}
                                 className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                             />
@@ -1887,23 +2029,35 @@ export default function ServerShow({
                                 </p>
                             )}
                         </div>
-                        <div>
-                            <label className="block text-xs text-slate-500 dark:text-slate-400">SSH Port</label>
-                            <input
-                                type="number"
-                                min={1}
-                                max={65535}
-                                disabled={!canManage}
-                                value={updateForm.data.ssh_port}
-                                onChange={(e) => updateForm.setData('ssh_port', Number(e.target.value) || 22)}
-                                className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                            />
-                            {updateForm.errors.ssh_port && (
-                                <p className="mt-1 text-xs text-rose-500 dark:text-rose-400">
-                                    {updateForm.errors.ssh_port}
-                                </p>
-                            )}
-                        </div>
+                        {updateForm.data.collector_type === 'ssh' && (
+                            <div>
+                                <label className="block text-xs text-slate-500 dark:text-slate-400">SSH Port</label>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={65535}
+                                    disabled={!canManage}
+                                    value={updateForm.data.ssh_port}
+                                    onChange={(e) => updateForm.setData('ssh_port', Number(e.target.value) || 22)}
+                                    className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                                />
+                                {updateForm.errors.ssh_port && (
+                                    <p className="mt-1 text-xs text-rose-500 dark:text-rose-400">
+                                        {updateForm.errors.ssh_port}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                        {updateForm.data.collector_type === 's3' && (
+                            <div className="md:col-span-2">
+                                <S3ConfigFields
+                                    value={updateForm.data.s3_config}
+                                    onChange={(next) => updateForm.setData('s3_config', next)}
+                                    disabled={!canManage}
+                                    error={(updateForm.errors as Record<string, string | undefined>).s3_config}
+                                />
+                            </div>
+                        )}
                         {canManage && (
                             <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
                                 <div className="text-xs">

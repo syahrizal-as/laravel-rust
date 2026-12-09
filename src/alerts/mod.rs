@@ -13,6 +13,14 @@ pub struct PendingNotification {
     pub event_type: String,
 }
 
+pub fn is_dashboard_only_rule(rule_code: &str, collector_type: &str) -> bool {
+    rule_code.starts_with("S3_") || (collector_type == "s3" && rule_code == "TLS_INVALID")
+}
+
+pub fn should_notify_telegram(rule_code: &str, collector_type: &str, suppressed_or_maintenance: bool) -> bool {
+    !suppressed_or_maintenance && !is_dashboard_only_rule(rule_code, collector_type)
+}
+
 pub async fn process_evaluations(
     server: &Server,
     probe_result: &ProbeResult,
@@ -29,6 +37,7 @@ pub async fn process_evaluations(
     let evals = evaluations.to_vec();
     let server_id = server.id;
     let server_label = server.label.clone();
+    let collector_type = server.collector_type.clone();
     let probe_result_id = probe_result.id;
     let observed_at = probe_result.observed_at;
 
@@ -51,6 +60,8 @@ pub async fn process_evaluations(
                 .filter(Alert::fingerprint.eq(fingerprint.as_str()) & Alert::state.ne("resolved"))
                 .first()
                 .await?;
+
+            let dashboard_only = is_dashboard_only_rule(&eval.rule_code, &collector_type);
 
             if eval.violated {
                 let sanitized_ev = sanitize_evidence_json(eval.evidence.clone());
@@ -103,7 +114,7 @@ pub async fn process_evaluations(
                         })
                         .await?;
 
-                        if !in_maintenance {
+                        if !in_maintenance && !dashboard_only {
                             to_notify.push(PendingNotification {
                                 alert_id: alert.id,
                                 server_label: server_label.clone(),
@@ -126,7 +137,7 @@ pub async fn process_evaluations(
                 })
                 .await?;
 
-                if !was_suppressed {
+                if !was_suppressed && !dashboard_only {
                     to_notify.push(PendingNotification {
                         alert_id: alert.id,
                         server_label: server_label.clone(),
@@ -152,4 +163,39 @@ pub async fn process_evaluations(
     }
 
     Ok(pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s3_rules_are_dashboard_only_and_never_notify_telegram() {
+        for code in [
+            "S3_DOWN",
+            "S3_AUTH_FAILED",
+            "S3_BUCKET_MISSING",
+            "S3_OBJECT_STALE",
+            "S3_EMPTY",
+            "S3_TLS_ERROR",
+            "S3_SLOW",
+            "S3_FRESHNESS_UNVERIFIED",
+            "S3_WRONG_REGION",
+        ] {
+            assert!(is_dashboard_only_rule(code, "s3"));
+            assert!(!should_notify_telegram(code, "s3", false));
+            assert!(!should_notify_telegram(code, "s3", true));
+        }
+        assert!(is_dashboard_only_rule("TLS_INVALID", "s3"));
+        assert!(!should_notify_telegram("TLS_INVALID", "s3", false));
+    }
+
+    #[test]
+    fn non_s3_rules_preserve_telegram_notification() {
+        for code in ["HTTP_DOWN", "TLS_INVALID", "SSH_UNREACHABLE", "WEB_5XX_SPIKE"] {
+            assert!(!is_dashboard_only_rule(code, "http_only"));
+            assert!(should_notify_telegram(code, "http_only", false));
+            assert!(!should_notify_telegram(code, "http_only", true));
+        }
+    }
 }

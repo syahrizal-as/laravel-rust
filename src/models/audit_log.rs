@@ -11,6 +11,12 @@ const REDACTED_KEYS: &[&str] = &[
     "remember_token",
     "private_key",
     "api_key",
+    "access_key",
+    "access_key_id",
+    "secret_access_key",
+    "session_token",
+    "authorization",
+    "credential",
 ];
 
 #[model]

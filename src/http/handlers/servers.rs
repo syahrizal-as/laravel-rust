@@ -11,11 +11,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::geoip;
-use crate::http::handlers::server_probes::ensure_default_checks_for_server;
+use crate::http::handlers::server_probes::{ensure_default_checks_for_server, sync_default_checks_for_collector};
 use crate::models::{
     Alert, AuditLog, CheckDefinition, DomainEvent, DomainLogSummary, Endpoint, IngestToken, MaintenanceWindow,
     ProbeResult, Server, ServerCheck, ServerPolicy, User,
 };
+use crate::probes::s3::{parse_s3_config_str, validate_endpoint_hostname};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,9 +77,10 @@ pub struct NewServerInput {
     #[validate(required, max_length(64))]
     pub timezone: String,
     pub owner_team: Option<String>,
-    #[validate(required, one_of("ssh", "http_only"))]
+    #[validate(required, one_of("ssh", "http_only", "s3"))]
     pub collector_type: String,
     pub secret_reference: Option<String>,
+    pub s3_config: Option<serde_json::Value>,
     #[validate(min_value(1), max_value(65535))]
     pub ssh_port: Option<i32>,
     #[serde(default)]
@@ -103,9 +105,10 @@ pub struct UpdateServerInput {
     #[validate(required, max_length(64))]
     pub timezone: String,
     pub owner_team: Option<String>,
-    #[validate(required, one_of("ssh", "http_only"))]
+    #[validate(required, one_of("ssh", "http_only", "s3"))]
     pub collector_type: String,
     pub secret_reference: Option<String>,
+    pub s3_config: Option<serde_json::Value>,
     #[validate(min_value(1), max_value(65535))]
     pub ssh_port: Option<i32>,
     #[serde(default)]
@@ -397,6 +400,13 @@ pub async fn store(
         reject_raw_secret(secret_ref)?;
     }
 
+    let s3_config = validate_s3_server_inputs(
+        &input.collector_type,
+        &input.hostname,
+        input.secret_reference.as_deref(),
+        input.s3_config.as_ref(),
+    )?;
+
     let ip = input.request().ip().to_string();
     let server = create!(Server {
         label: input.label.trim().to_owned(),
@@ -409,6 +419,7 @@ pub async fn store(
         public_domains: serde_json::json!(input.public_domains),
         collector_type: input.collector_type.clone(),
         secret_reference: input.secret_reference.clone(),
+        s3_config,
         tags: serde_json::json!(input.tags),
     })
     .await?;
@@ -418,17 +429,24 @@ pub async fn store(
         set_ssh_port_for_server(&server, port).await?;
     }
 
+    let mut audit_fields = serde_json::json!({
+        "label": server.label,
+        "hostname": server.hostname,
+        "lifecycle_status": server.lifecycle_status,
+        "collector_type": server.collector_type,
+    });
+    if server.collector_type == "s3" {
+        audit_fields["s3_bucket"] = server.s3_config["bucket"].clone();
+        audit_fields["s3_region"] = server.s3_config["region"].clone();
+        audit_fields["s3_prefix"] = server.s3_config["prefix"].clone();
+    }
+
     AuditLog::record(
         Some(user.id),
         "server.created",
         "server",
         Some(server.id.to_string()),
-        Some(serde_json::json!({
-            "label": server.label,
-            "hostname": server.hostname,
-            "lifecycle_status": server.lifecycle_status,
-            "collector_type": server.collector_type,
-        })),
+        Some(audit_fields),
         Some(ip),
     )
     .await?;
@@ -448,8 +466,16 @@ pub async fn update(
         reject_raw_secret(secret_ref)?;
     }
 
+    let s3_config = validate_s3_server_inputs(
+        &input.collector_type,
+        &input.hostname,
+        input.secret_reference.as_deref(),
+        input.s3_config.as_ref(),
+    )?;
+
     let ip = input.request().ip().to_string();
     let previous_status = server.lifecycle_status.clone();
+    let previous_collector = server.collector_type.clone();
 
     let next_label = match input.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(lbl) if lbl != server.label => {
@@ -477,13 +503,30 @@ pub async fn update(
         public_domains: serde_json::json!(input.public_domains),
         collector_type: input.collector_type.clone(),
         secret_reference: input.secret_reference.clone(),
+        s3_config,
         tags: serde_json::json!(input.tags),
     })
     .await?;
 
+    if previous_collector != server.collector_type {
+        sync_default_checks_for_collector(&server).await?;
+    }
+
     if let Some(port) = input.ssh_port {
         ensure_default_checks_for_server(&server).await?;
         set_ssh_port_for_server(&server, port).await?;
+    }
+
+    let mut audit_fields = serde_json::json!({
+        "label": server.label,
+        "previous_lifecycle_status": previous_status,
+        "lifecycle_status": server.lifecycle_status,
+        "collector_type": server.collector_type,
+    });
+    if server.collector_type == "s3" {
+        audit_fields["s3_bucket"] = server.s3_config["bucket"].clone();
+        audit_fields["s3_region"] = server.s3_config["region"].clone();
+        audit_fields["s3_prefix"] = server.s3_config["prefix"].clone();
     }
 
     AuditLog::record(
@@ -491,17 +534,48 @@ pub async fn update(
         "server.updated",
         "server",
         Some(server.id.to_string()),
-        Some(serde_json::json!({
-            "label": server.label,
-            "previous_lifecycle_status": previous_status,
-            "lifecycle_status": server.lifecycle_status,
-        })),
+        Some(audit_fields),
         Some(ip),
     )
     .await?;
 
     session.flash("status", format!("Server `{}` berhasil diperbarui.", server.label));
     Ok(Redirect::back())
+}
+
+fn validate_s3_server_inputs(
+    collector_type: &str,
+    hostname: &str,
+    secret_reference: Option<&str>,
+    raw_s3_config: Option<&serde_json::Value>,
+) -> laravel::Result<serde_json::Value> {
+    if collector_type != "s3" {
+        return Ok(serde_json::json!({}));
+    }
+
+    let allow_private = std::env::var("S3_ALLOW_PRIVATE_ENDPOINTS")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
+
+    if let Err(msg) = validate_endpoint_hostname(hostname, allow_private) {
+        invalid!(hostname => msg);
+    }
+
+    let has_secret = secret_reference.map(str::trim).is_some_and(|s| !s.is_empty());
+    if !has_secret {
+        invalid!(
+            secret_reference => "Secret reference (file://) wajib diisi untuk collector S3."
+        );
+    }
+
+    let Some(cfg_val) = raw_s3_config else {
+        invalid!(s3_config => "Konfigurasi s3_config wajib diisi untuk collector S3.");
+    };
+
+    match parse_s3_config_str(cfg_val) {
+        Ok(parsed) => Ok(serde_json::to_value(parsed).unwrap_or_else(|_| serde_json::json!({}))),
+        Err(msg) => invalid!(s3_config => msg),
+    }
 }
 
 fn reject_raw_secret(secret_ref: &str) -> laravel::Result<()> {

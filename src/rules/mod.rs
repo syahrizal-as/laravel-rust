@@ -42,6 +42,19 @@ const MVP_POLICIES: &[(&str, &str, &str)] = &[
         "critical",
         "Application exception spike on domain",
     ),
+    ("S3_DOWN", "critical", "S3 endpoint or bucket unreachable"),
+    ("S3_AUTH_FAILED", "critical", "S3 authentication failed"),
+    ("S3_BUCKET_MISSING", "critical", "S3 bucket not found"),
+    ("S3_OBJECT_STALE", "critical", "S3 backup object is stale"),
+    ("S3_EMPTY", "critical", "S3 prefix has no objects"),
+    ("S3_TLS_ERROR", "critical", "S3 endpoint TLS invalid"),
+    ("S3_SLOW", "warning", "S3 endpoint latency high"),
+    (
+        "S3_FRESHNESS_UNVERIFIED",
+        "warning",
+        "S3 freshness could not be verified",
+    ),
+    ("S3_WRONG_REGION", "warning", "S3 region mismatch"),
 ];
 
 pub async fn seed_rule_policies() -> laravel::Result<()> {
@@ -85,8 +98,138 @@ pub fn evaluate_probe_result(
         "http" => evaluate_http(status, reason_code, metrics),
         "tls" => evaluate_tls(status, reason_code),
         "ssh" => evaluate_ssh(status, reason_code, metrics),
+        "s3" => evaluate_s3(status, reason_code, metrics),
         _ => Vec::new(),
     }
+}
+
+fn evaluate_s3(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec<RuleEvaluation> {
+    if status == "collector_error" {
+        return Vec::new();
+    }
+
+    let bucket = metrics
+        .get("bucket")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let prefix = metrics
+        .get("prefix")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+
+    let resource_key = if prefix.is_empty() {
+        format!("s3:{bucket}")
+    } else {
+        format!("s3:{bucket}:{prefix}")
+    };
+
+    let reason = reason_code.unwrap_or(status);
+    let bucket_reachable = metrics
+        .get("bucket_reachable")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(status == "success");
+    let freshness_verified = metrics
+        .get("freshness_verified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(status == "success");
+    let has_http_response = metrics.get("http_status").is_some();
+    let has_latency = metrics.get("latency_ms").is_some() || status == "success";
+
+    let s3_down = status == "unreachable" || matches!(reason, "S3_TIMEOUT" | "S3_CONNECTION_ERROR" | "S3_ENDPOINT_5XX");
+    let s3_auth = matches!(reason, "S3_AUTH_FAILED" | "S3_ACCESS_DENIED");
+    let s3_missing = reason == "S3_BUCKET_NOT_FOUND";
+    let s3_stale = reason == "S3_OBJECT_STALE";
+    let s3_empty = reason == "S3_EMPTY";
+    let s3_tls = reason == "S3_TLS_ERROR";
+    let s3_slow = reason == "S3_SLOW";
+    let s3_unverified = matches!(
+        reason,
+        "S3_LIST_DENIED" | "S3_RESPONSE_INVALID" | "S3_FRESHNESS_UNVERIFIED"
+    );
+    let s3_region = reason == "S3_WRONG_REGION";
+
+    let rules: &[(&str, &str, &str, bool, bool)] = &[
+        (
+            "S3_DOWN",
+            "critical",
+            "S3 endpoint or bucket unreachable",
+            s3_down,
+            !s3_down && (bucket_reachable || has_http_response),
+        ),
+        (
+            "S3_AUTH_FAILED",
+            "critical",
+            "S3 authentication failed",
+            s3_auth,
+            !s3_auth && bucket_reachable,
+        ),
+        (
+            "S3_BUCKET_MISSING",
+            "critical",
+            "S3 bucket not found",
+            s3_missing,
+            !s3_missing && bucket_reachable,
+        ),
+        (
+            "S3_OBJECT_STALE",
+            "critical",
+            "S3 backup object is stale",
+            s3_stale,
+            !s3_stale && freshness_verified,
+        ),
+        (
+            "S3_EMPTY",
+            "critical",
+            "S3 prefix has no objects",
+            s3_empty,
+            !s3_empty && freshness_verified,
+        ),
+        (
+            "S3_TLS_ERROR",
+            "critical",
+            "S3 endpoint TLS invalid",
+            s3_tls,
+            !s3_tls && (bucket_reachable || has_http_response),
+        ),
+        (
+            "S3_SLOW",
+            "warning",
+            "S3 endpoint latency high",
+            s3_slow,
+            !s3_slow && has_latency && status != "unreachable",
+        ),
+        (
+            "S3_FRESHNESS_UNVERIFIED",
+            "warning",
+            "S3 freshness could not be verified",
+            s3_unverified,
+            !s3_unverified && freshness_verified,
+        ),
+        (
+            "S3_WRONG_REGION",
+            "warning",
+            "S3 region mismatch",
+            s3_region,
+            !s3_region && bucket_reachable,
+        ),
+    ];
+
+    rules
+        .iter()
+        .map(|(code, severity, title, violated, recovered)| RuleEvaluation {
+            rule_code: (*code).to_owned(),
+            severity: (*severity).to_owned(),
+            title: (*title).to_owned(),
+            resource_key: resource_key.clone(),
+            reason_code: reason.to_owned(),
+            violated: *violated,
+            recovered: *recovered,
+            evidence: metrics.clone(),
+        })
+        .collect()
 }
 
 fn evaluate_http(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec<RuleEvaluation> {
@@ -338,4 +481,99 @@ fn evaluate_ssh(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_s3_rules_and_resource_keys() {
+        let stale = evaluate_probe_result(
+            "s3",
+            "critical",
+            Some("S3_OBJECT_STALE"),
+            &json!({
+                "bucket": "serverekauto",
+                "prefix": "ciputat/db/",
+                "bucket_reachable": true,
+                "freshness_verified": true,
+                "http_status": 200,
+                "latency_ms": 120
+            }),
+        );
+        assert_eq!(stale.len(), 9);
+        let stale_rule = stale.iter().find(|r| r.rule_code == "S3_OBJECT_STALE").unwrap();
+        assert!(stale_rule.violated);
+        assert!(!stale_rule.recovered);
+        assert_eq!(stale_rule.resource_key, "s3:serverekauto:ciputat/db/");
+
+        // Auth rule recovers when HEAD succeeded even though list is stale!
+        let auth_rule = stale.iter().find(|r| r.rule_code == "S3_AUTH_FAILED").unwrap();
+        assert!(!auth_rule.violated);
+        assert!(auth_rule.recovered);
+
+        let ok = evaluate_probe_result("s3", "success", None, &json!({ "bucket": "kencana", "prefix": "" }));
+        assert!(ok.iter().all(|r| !r.violated && r.recovered));
+        assert_eq!(ok[0].resource_key, "s3:kencana");
+
+        let collector_err = evaluate_probe_result("s3", "collector_error", Some("S3_SECRET_PERMISSIONS"), &json!({}));
+        assert!(collector_err.is_empty());
+    }
+
+    #[test]
+    fn evaluate_s3_per_rule_lifecycle_auth_then_stale_then_success() {
+        // 1. Auth failure on HEAD
+        let step1 = evaluate_probe_result(
+            "s3",
+            "critical",
+            Some("S3_AUTH_FAILED"),
+            &json!({
+                "bucket": "serverekauto",
+                "prefix": "ciputat/db/",
+                "http_status": 403,
+                "bucket_reachable": false,
+                "latency_ms": 80
+            }),
+        );
+        let s1_auth = step1.iter().find(|r| r.rule_code == "S3_AUTH_FAILED").unwrap();
+        assert!(s1_auth.violated);
+        assert_eq!(s1_auth.resource_key, "s3:serverekauto:ciputat/db/");
+
+        // 2. Auth fixed, HEAD 200, but list is stale
+        let step2 = evaluate_probe_result(
+            "s3",
+            "critical",
+            Some("S3_OBJECT_STALE"),
+            &json!({
+                "bucket": "serverekauto",
+                "prefix": "ciputat/db/",
+                "http_status": 200,
+                "bucket_reachable": true,
+                "freshness_verified": true,
+                "latency_ms": 150
+            }),
+        );
+        let s2_auth = step2.iter().find(|r| r.rule_code == "S3_AUTH_FAILED").unwrap();
+        let s2_stale = step2.iter().find(|r| r.rule_code == "S3_OBJECT_STALE").unwrap();
+        assert!(!s2_auth.violated && s2_auth.recovered);
+        assert!(s2_stale.violated && !s2_stale.recovered);
+        assert_eq!(s2_auth.resource_key, s1_auth.resource_key);
+
+        // 3. Fresh backup arrives -> stale recovers
+        let step3 = evaluate_probe_result(
+            "s3",
+            "success",
+            None,
+            &json!({
+                "bucket": "serverekauto",
+                "prefix": "ciputat/db/",
+                "http_status": 200,
+                "bucket_reachable": true,
+                "freshness_verified": true,
+                "latency_ms": 140
+            }),
+        );
+        assert!(step3.iter().all(|r| !r.violated && r.recovered));
+    }
 }
