@@ -758,11 +758,64 @@ pub async fn execute_probe_with_options(
         Utc::now(),
     );
 
-    if is_public_sentinel && let Some(key) = manifest_key {
-        enrich_public_manifest_outcome(&mut outcome, &targets, cfg, creds, &key, timeout, started).await;
+    if is_public_sentinel {
+        if let Some(key) = manifest_key {
+            enrich_public_manifest_outcome(&mut outcome, &targets, cfg, creds, &key, timeout, started).await;
+        }
+    } else if is_daily_group_prefix(&cfg.prefix, is_public_sentinel) {
+        if let Some(obj) = outcome.metrics.as_object_mut() {
+            obj.insert("display_mode".to_owned(), json!("daily_group"));
+            if let Some(summary) = compute_daily_group_summary(&cfg.prefix, &merged.objects) {
+                obj.insert("group_key".to_owned(), json!(summary.group_key));
+                obj.insert("group_size_bytes".to_owned(), json!(summary.group_size_bytes));
+                obj.insert("group_object_count".to_owned(), json!(summary.group_object_count));
+            }
+        }
+    } else if let Some(obj) = outcome.metrics.as_object_mut() {
+        obj.insert("display_mode".to_owned(), json!("flat"));
     }
 
     outcome
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyGroupSummary {
+    pub group_key: String,
+    pub group_size_bytes: u64,
+    pub group_object_count: usize,
+}
+
+pub fn is_daily_group_prefix(prefix: &str, is_public_sentinel: bool) -> bool {
+    !is_public_sentinel && (prefix == "daily/" || prefix.ends_with("/daily/"))
+}
+
+fn extract_group_segment(prefix: &str, key: &str) -> String {
+    let rest = key.strip_prefix(prefix).unwrap_or(key).trim_start_matches('/');
+    if let Some((seg, _)) = rest.split_once('/') {
+        format!("{seg}/")
+    } else {
+        rest.to_owned()
+    }
+}
+
+pub fn compute_daily_group_summary(prefix: &str, objects: &[xml::S3ObjectSummary]) -> Option<DailyGroupSummary> {
+    let latest = objects.iter().max_by_key(|o| o.last_modified)?;
+    let group_key = extract_group_segment(prefix, &latest.key);
+    let mut group_size_bytes = 0u64;
+    let mut group_object_count = 0usize;
+
+    for obj in objects {
+        if extract_group_segment(prefix, &obj.key) == group_key {
+            group_size_bytes = group_size_bytes.saturating_add(obj.size_bytes);
+            group_object_count += 1;
+        }
+    }
+
+    Some(DailyGroupSummary {
+        group_key,
+        group_size_bytes,
+        group_object_count,
+    })
 }
 
 async fn enrich_public_manifest_outcome(
@@ -978,5 +1031,53 @@ mod tests {
 
         let oversized = "x".repeat(MAX_MANIFEST_BYTES + 1);
         assert!(parse_public_manifest(&oversized).is_err());
+    }
+
+    #[test]
+    fn daily_group_detects_and_sums_latest_folder() {
+        use chrono::TimeZone;
+
+        assert!(is_daily_group_prefix("servers/syahrizaldev/db/daily/", false));
+        assert!(is_daily_group_prefix("servers/keuangan/db/daily/", false));
+        assert!(is_daily_group_prefix("daily/", false));
+        assert!(!is_daily_group_prefix("servers/syahrizaldev/db/daily/", true));
+        assert!(!is_daily_group_prefix("servers/keuangan/company-assets/", false));
+        assert!(!is_daily_group_prefix("ciputat/db/", false));
+
+        let prefix = "servers/syahrizaldev/db/daily/";
+        let objects = vec![
+            xml::S3ObjectSummary {
+                key: format!("{prefix}2026-12-08/db.sql.gz"),
+                last_modified: Utc.with_ymd_and_hms(2026, 12, 8, 22, 0, 0).unwrap(),
+                size_bytes: 200_000_000,
+            },
+            xml::S3ObjectSummary {
+                key: format!("{prefix}2026-12-09/db-part1.sql.gz"),
+                last_modified: Utc.with_ymd_and_hms(2026, 12, 9, 22, 10, 0).unwrap(),
+                size_bytes: 225_544_000,
+            },
+            xml::S3ObjectSummary {
+                key: format!("{prefix}2026-12-09/manifest-20261209T221955-WIB.json"),
+                last_modified: Utc.with_ymd_and_hms(2026, 12, 9, 22, 19, 55).unwrap(),
+                size_bytes: 2_123,
+            },
+        ];
+
+        let summary = compute_daily_group_summary(prefix, &objects).expect("should summarize");
+        assert_eq!(summary.group_key, "2026-12-09/");
+        assert_eq!(summary.group_size_bytes, 225_546_123);
+        assert_eq!(summary.group_object_count, 2);
+
+        // Timestamped folder format (keuangan)
+        let keu_prefix = "servers/keuangan/db/daily/";
+        let keu_objects = vec![xml::S3ObjectSummary {
+            key: format!("{keu_prefix}2026-12-09_190117Z/keuangan.sql.gz"),
+            last_modified: Utc.with_ymd_and_hms(2026, 12, 9, 19, 1, 17).unwrap(),
+            size_bytes: 155_000_000,
+        }];
+        let keu_summary = compute_daily_group_summary(keu_prefix, &keu_objects).unwrap();
+        assert_eq!(keu_summary.group_key, "2026-12-09_190117Z/");
+        assert_eq!(keu_summary.group_size_bytes, 155_000_000);
+        assert_eq!(keu_summary.group_object_count, 1);
     }
 }

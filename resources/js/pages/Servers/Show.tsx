@@ -732,44 +732,64 @@ export default function ServerShow({
                                         )}
                                         {!isPublicS3Sentinel &&
                                             latestS3Probe &&
-                                            typeof latestS3Probe.metrics.latest_key === 'string' && (
-                                            <>
-                                                <div className="col-span-2 sm:col-span-3 border-t border-slate-100 pt-3 dark:border-slate-800">
-                                                    <dt className="text-slate-500 dark:text-slate-400">
-                                                        Object Terbaru
-                                                    </dt>
-                                                    <dd className="mt-0.5 break-all font-mono text-slate-900 dark:text-white">
-                                                        {String(latestS3Probe.metrics.latest_key)}
-                                                    </dd>
-                                                </div>
-                                                <div>
-                                                    <dt className="text-slate-500 dark:text-slate-400">Umur Object</dt>
-                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
-                                                        {typeof latestS3Probe.metrics.latest_age_seconds === 'number'
-                                                            ? `${Math.floor(latestS3Probe.metrics.latest_age_seconds / 3600)}j ${Math.floor((latestS3Probe.metrics.latest_age_seconds % 3600) / 60)}m`
-                                                            : '-'}
-                                                    </dd>
-                                                </div>
-                                                <div>
-                                                    <dt className="text-slate-500 dark:text-slate-400">Ukuran</dt>
-                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
-                                                        {typeof latestS3Probe.metrics.latest_size_bytes === 'number'
-                                                            ? `${(latestS3Probe.metrics.latest_size_bytes / (1024 * 1024)).toFixed(2)} MB`
-                                                            : '-'}
-                                                    </dd>
-                                                </div>
-                                                <div>
-                                                    <dt className="text-slate-500 dark:text-slate-400">
-                                                        Jumlah Object
-                                                    </dt>
-                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
-                                                        {typeof latestS3Probe.metrics.object_count === 'number'
-                                                            ? latestS3Probe.metrics.object_count
-                                                            : '-'}
-                                                    </dd>
-                                                </div>
-                                            </>
-                                        )}
+                                            typeof latestS3Probe.metrics.latest_key === 'string' && (() => {
+                                                const isDailyGroup =
+                                                    latestS3Probe.metrics.display_mode === 'daily_group';
+                                                const displayKey =
+                                                    isDailyGroup && typeof latestS3Probe.metrics.group_key === 'string'
+                                                        ? latestS3Probe.metrics.group_key
+                                                        : String(latestS3Probe.metrics.latest_key);
+                                                const sizeBytes = isDailyGroup
+                                                    ? latestS3Probe.metrics.group_size_bytes
+                                                    : latestS3Probe.metrics.latest_size_bytes;
+                                                const objCount = isDailyGroup
+                                                    ? latestS3Probe.metrics.group_object_count
+                                                    : latestS3Probe.metrics.object_count;
+
+                                                return (
+                                                    <>
+                                                        <div className="col-span-2 sm:col-span-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+                                                            <dt className="text-slate-500 dark:text-slate-400">
+                                                                {isDailyGroup
+                                                                    ? 'Folder Harian Terbaru'
+                                                                    : 'Object Terbaru'}
+                                                            </dt>
+                                                            <dd className="mt-0.5 break-all font-mono text-slate-900 dark:text-white">
+                                                                {displayKey}
+                                                            </dd>
+                                                        </div>
+                                                        <div>
+                                                            <dt className="text-slate-500 dark:text-slate-400">
+                                                                Umur Object
+                                                            </dt>
+                                                            <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                                {typeof latestS3Probe.metrics.latest_age_seconds ===
+                                                                'number'
+                                                                    ? `${Math.floor(latestS3Probe.metrics.latest_age_seconds / 3600)}j ${Math.floor((latestS3Probe.metrics.latest_age_seconds % 3600) / 60)}m`
+                                                                    : '-'}
+                                                            </dd>
+                                                        </div>
+                                                        <div>
+                                                            <dt className="text-slate-500 dark:text-slate-400">
+                                                                Ukuran
+                                                            </dt>
+                                                            <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                                {typeof sizeBytes === 'number'
+                                                                    ? `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                                                                    : '-'}
+                                                            </dd>
+                                                        </div>
+                                                        <div>
+                                                            <dt className="text-slate-500 dark:text-slate-400">
+                                                                Jumlah Object
+                                                            </dt>
+                                                            <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                                {typeof objCount === 'number' ? objCount : '-'}
+                                                            </dd>
+                                                        </div>
+                                                    </>
+                                                );
+                                            })()}
                                     </dl>
                                 </section>
                             )}
