@@ -23,6 +23,22 @@ interface AlertsIndexProps {
     };
 }
 
+function formatWib(raw: string | null | undefined): string {
+    if (!raw) return '-';
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    return `${parsed.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+    })} WIB`;
+}
+
 export default function AlertsIndex({ alerts, servers, appLogs, canResolve = false, filters }: AlertsIndexProps) {
     const [activeTab, setActiveTab] = useState<'alerts' | 'logs'>('alerts');
     const [logSource, setLogSource] = useState<'errors' | 'journal'>('errors');
@@ -350,8 +366,8 @@ export default function AlertsIndex({ alerts, servers, appLogs, canResolve = fal
                                                     <td className="px-5 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
                                                         {alert.occurrence_count}
                                                     </td>
-                                                    <td className="px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                                                        {alert.last_seen_at}
+                                                    <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                                                        {formatWib(alert.last_seen_at)}
                                                     </td>
                                                 </tr>
                                             );
