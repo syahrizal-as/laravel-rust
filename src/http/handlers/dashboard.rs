@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::geoip;
 use crate::models::{Alert, DomainLogSummary, ProbeResult, RbacPolicy, Server, User};
+use crate::probes::s3::is_public_sentinel_server;
 use crate::probes::ssh::{DbProcessSnapshot, ProcessSnapshot, SshAttackerIp};
 
 #[derive(Serialize)]
@@ -33,6 +34,10 @@ struct FleetServerCard {
     label: String,
     hostname: String,
     provider: String,
+    collector_type: String,
+    is_public_s3: bool,
+    s3_total_size_bytes: Option<u64>,
+    s3_object_count: Option<u64>,
     lifecycle_status: String,
     overall_status: String,
     open_critical: usize,
@@ -90,8 +95,18 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
     let mut total_warning = 0usize;
     let mut total_healthy = 0usize;
     let mut total_unreachable = 0usize;
+    let mut total_ssh = 0usize;
+    let mut total_s3 = 0usize;
+    let mut total_http_only = 0usize;
+    let mut total_s3_public_bytes = 0u64;
 
     for server in servers {
+        match server.collector_type.as_str() {
+            "ssh" => total_ssh += 1,
+            "s3" => total_s3 += 1,
+            "http_only" => total_http_only += 1,
+            _ => {}
+        }
         let server_alerts: Vec<&Alert> = open_alerts
             .iter()
             .filter(|a| a.server_id == server.id && a.state != "suppressed")
@@ -160,6 +175,51 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             .and_then(|p| serde_json::from_value(p.metrics["db_processes"].clone()).ok())
             .unwrap_or_default();
 
+        let is_public_s3 = server.collector_type == "s3"
+            && is_public_sentinel_server(
+                &server.tags,
+                server.s3_config.get("prefix").and_then(|v| v.as_str()).unwrap_or(""),
+            );
+
+        let (s3_total_size_bytes, s3_object_count) = if server.collector_type == "s3" {
+            let latest_s3 = ProbeResult::query()
+                .filter(ProbeResult::server_id.eq(server.id))
+                .order_by(ProbeResult::observed_at.desc())
+                .limit(5)
+                .get()
+                .await?
+                .into_iter()
+                .find(|p| p.metrics.get("bucket").is_some());
+
+            if let Some(p) = latest_s3 {
+                if is_public_s3 {
+                    let has_manifest = p.metrics.get("manifest_key").and_then(|v| v.as_str()).is_some();
+                    if has_manifest {
+                        let bytes = p.metrics.get("total_size_bytes").and_then(|v| v.as_u64());
+                        let count = p.metrics.get("object_count").and_then(|v| v.as_u64());
+                        if let Some(b) = bytes {
+                            total_s3_public_bytes = total_s3_public_bytes.saturating_add(b);
+                        }
+                        (bytes, count)
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    let bytes = p
+                        .metrics
+                        .get("latest_size_bytes")
+                        .or_else(|| p.metrics.get("total_size_bytes"))
+                        .and_then(|v| v.as_u64());
+                    let count = p.metrics.get("object_count").and_then(|v| v.as_u64());
+                    (bytes, count)
+                }
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
         let in_maintenance = server.lifecycle_status == "maintenance" || server.has_active_maintenance_window().await?;
 
         let overall_status = compute_overall_status(
@@ -182,6 +242,10 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             label: server.label,
             hostname: server.hostname,
             provider: server.provider,
+            collector_type: server.collector_type,
+            is_public_s3,
+            s3_total_size_bytes,
+            s3_object_count,
             lifecycle_status: server.lifecycle_status,
             overall_status: overall_status.to_owned(),
             open_critical,
@@ -309,6 +373,10 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         props! {
             fleetSummary => serde_json::json!({
                 "total_servers": fleet_cards.len(),
+                "ssh_servers": total_ssh,
+                "s3_servers": total_s3,
+                "http_only_servers": total_http_only,
+                "s3_public_total_bytes": total_s3_public_bytes,
                 "critical": total_critical,
                 "unreachable": total_unreachable,
                 "warning": total_warning,
