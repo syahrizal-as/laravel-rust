@@ -14,6 +14,25 @@ case "$cmd" in
     "access list")
         exec sudo -n /usr/local/sbin/sentinel-access list
         ;;
+    "access list-all")
+        exec sudo -n /usr/local/sbin/sentinel-access list-all
+        ;;
+    "access revoke-rule "*)
+        read -r _ _ number port ip extra <<<"$cmd"
+        if [[ ! "${number:-}" =~ ^[0-9]+$ || -z "${port:-}" || -z "${ip:-}" || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: access revoke-rule <number> <port> <ip>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-access revoke-rule "$number" "$port" "$ip"
+        ;;
+    "access revoke-all "*)
+        read -r _ _ port extra <<<"$cmd"
+        if [[ -z "${port:-}" || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: access revoke-all <port>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-access revoke-all "$port"
+        ;;
     "access allow "*)
         read -r _ _ ip port comment extra <<<"$cmd"
         if [[ -z "${ip:-}" || -z "${port:-}" || -z "${comment:-}" || -n "${extra:-}" ]]; then
