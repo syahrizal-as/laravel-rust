@@ -250,9 +250,26 @@ pub fn parse_ufw_allow_in_lines(output: &str) -> Vec<UfwRule> {
     rules
 }
 
+pub fn parse_ssh_target(config: &serde_json::Value) -> (u16, String) {
+    let port = config
+        .get("ssh_port")
+        .and_then(|v| v.as_u64())
+        .filter(|&p| (1..=65535).contains(&p))
+        .map(|p| p as u16)
+        .unwrap_or(22);
+    let user = config
+        .get("ssh_user")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("sentinel_ro")
+        .to_owned();
+    (port, user)
+}
+
 async fn resolve_ssh_target_params(server: &Server) -> (u16, String) {
     if let Ok(Some(ssh_def)) = CheckDefinition::query()
-        .filter(CheckDefinition::code.eq("ssh_collector"))
+        .filter(CheckDefinition::code.eq("ssh_host_snapshot"))
         .first()
         .await
     {
@@ -261,23 +278,27 @@ async fn resolve_ssh_target_params(server: &Server) -> (u16, String) {
             .first()
             .await
         {
-            let port = sc
-                .config
-                .get("ssh_port")
-                .and_then(|v| v.as_i64())
-                .map(|p| p as u16)
-                .unwrap_or(22);
-            let user = sc
-                .config
-                .get("ssh_user")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("sentinel_ro")
-                .to_owned();
-            return (port, user);
+            return parse_ssh_target(&sc.config);
         }
     }
+
+    if let Ok(checks) = ServerCheck::query()
+        .filter(ServerCheck::server_id.eq(server.id))
+        .get()
+        .await
+    {
+        for sc in checks {
+            if sc
+                .config
+                .get("ssh_port")
+                .and_then(|v| v.as_u64())
+                .is_some_and(|p| (1..=65535).contains(&p))
+            {
+                return parse_ssh_target(&sc.config);
+            }
+        }
+    }
+
     (22, "sentinel_ro".to_owned())
 }
 
@@ -476,5 +497,34 @@ Status: active
         assert_eq!(rules[4].source, "2001:db8::1");
         assert_eq!(rules[4].comment, "ipv6 rule");
         assert!(rules[4].v6);
+    }
+
+    #[test]
+    fn parses_ssh_target_port_and_user_with_validation() {
+        assert_eq!(
+            parse_ssh_target(&serde_json::json!({"ssh_port": 3456})),
+            (3456, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            parse_ssh_target(&serde_json::json!({"ssh_port": 22, "ssh_user": "deploy"})),
+            (22, "deploy".to_owned())
+        );
+        assert_eq!(parse_ssh_target(&serde_json::json!({})), (22, "sentinel_ro".to_owned()));
+        assert_eq!(
+            parse_ssh_target(&serde_json::json!({"ssh_port": 0})),
+            (22, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            parse_ssh_target(&serde_json::json!({"ssh_port": 70000})),
+            (22, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            parse_ssh_target(&serde_json::json!({"ssh_port": "3456"})),
+            (22, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            parse_ssh_target(&serde_json::json!({"ssh_port": 3456, "ssh_user": "   "})),
+            (3456, "sentinel_ro".to_owned())
+        );
     }
 }
