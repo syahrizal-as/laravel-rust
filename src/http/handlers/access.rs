@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
@@ -10,10 +12,12 @@ use laravel::rate_limit::{self, Limit};
 use laravel::time::{SignedDuration, Timestamp};
 use laravel::validation::{ValidRequest, invalid};
 use serde::Serialize;
+use tokio::sync::Semaphore;
 
 use crate::access::{
-    ACCESS_LOCKED_SETTING_KEY, ALLOWED_PORTS, detect_client_ip, is_access_locked, port_purpose, requires_approval,
-    run_sentinel_access, ttl_seconds, validate_single_ip,
+    ACCESS_LOCKED_SETTING_KEY, ALLOWED_PORTS, UfwRule, detect_client_ip, is_access_locked, list_all_rules,
+    port_purpose, requires_approval, revoke_all_ufw_rules, revoke_ufw_rule, run_sentinel_access, ttl_seconds,
+    validate_single_ip,
 };
 use crate::models::{AccessEvent, AccessRule, AuditLog, ChangeRequest, Menu, ProbeResult, Server, User};
 use crate::notifications;
@@ -108,6 +112,26 @@ pub struct BannedServerIps {
 }
 
 #[derive(Serialize)]
+pub struct WhitelistItem {
+    pub server_id: i64,
+    pub server_label: String,
+    pub number: i64,
+    pub port: i32,
+    pub proto: String,
+    pub source: String,
+    pub comment: String,
+    pub v6: bool,
+    pub managed: bool,
+}
+
+#[derive(Serialize)]
+pub struct WhitelistServerError {
+    pub server_id: i64,
+    pub server_label: String,
+    pub error: String,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessPageData {
     pub servers: Vec<AccessServerItem>,
@@ -115,6 +139,8 @@ pub struct AccessPageData {
     pub events: Vec<AccessEventItem>,
     pub change_requests: Vec<ChangeRequestItem>,
     pub banned_by_server: Vec<BannedServerIps>,
+    pub whitelist: Vec<WhitelistItem>,
+    pub whitelist_errors: Vec<WhitelistServerError>,
     pub detected_ip: crate::access::DetectedClientIp,
     pub locked: bool,
     pub is_owner: bool,
@@ -147,6 +173,58 @@ pub struct UnbanIpInput {
 pub struct LockAccessInput {
     #[validate(required)]
     pub confirmation: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct DeleteWhitelistRuleInput {
+    pub server_id: i64,
+    pub rule_number: i64,
+    pub port: i32,
+    #[validate(required)]
+    pub ip: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct DeleteAllWhitelistInput {
+    pub server_id: i64,
+    pub port: i32,
+    #[validate(required)]
+    pub confirm: String,
+}
+
+pub fn validate_whitelist_delete_port(port: i32) -> Result<(), String> {
+    if port != 3306 {
+        return Err("Hanya port 3306 yang diizinkan untuk penghapusan whitelist.".to_owned());
+    }
+    Ok(())
+}
+
+pub fn validate_whitelist_delete_all_confirm(port: i32, confirm: &str) -> Result<(), String> {
+    let expected = format!("HAPUS SEMUA {port}");
+    if confirm.trim() != expected {
+        return Err(format!("Konfirmasi harus tepat `{expected}`."));
+    }
+    Ok(())
+}
+
+pub fn verify_whitelist_rule_match(
+    rules: &[UfwRule],
+    rule_number: i64,
+    port: i32,
+    normalized_ip: &str,
+) -> Result<bool, String> {
+    if let Some(at_num) = rules.iter().find(|r| r.number == rule_number) {
+        if at_num.port != port || at_num.source != normalized_ip {
+            return Err(format!(
+                "Rule #{rule_number} tidak cocok dengan {normalized_ip}:{port} (ditemukan {}:{})",
+                at_num.source, at_num.port
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 async fn ensure_owner_or_operator(user: &User) -> laravel::Result<bool> {
@@ -341,6 +419,66 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
         });
     }
 
+    let sem = Arc::new(Semaphore::new(4));
+    let mut handles = Vec::new();
+    for server in &servers {
+        let has_secret = server
+            .secret_reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .is_some();
+        if !has_secret {
+            continue;
+        }
+        let permit = sem.clone();
+        let srv = server.clone();
+        handles.push(laravel::task::spawn(async move {
+            let _guard = permit.acquire_owned().await;
+            let res = tokio::time::timeout(Duration::from_secs(12), list_all_rules(&srv)).await;
+            (srv.id, srv.label.clone(), res)
+        }));
+    }
+
+    let mut whitelist = Vec::new();
+    let mut whitelist_errors = Vec::new();
+    for handle in handles {
+        if let Ok((server_id, server_label, outcome)) = handle.await {
+            match outcome {
+                Ok(Ok(ufw_rules)) => {
+                    for r in ufw_rules {
+                        let managed = r.comment.starts_with("jagaserver:");
+                        whitelist.push(WhitelistItem {
+                            server_id,
+                            server_label: server_label.clone(),
+                            number: r.number,
+                            port: r.port,
+                            proto: r.proto,
+                            source: r.source,
+                            comment: r.comment,
+                            v6: r.v6,
+                            managed,
+                        });
+                    }
+                }
+                Ok(Err(err)) => {
+                    whitelist_errors.push(WhitelistServerError {
+                        server_id,
+                        server_label,
+                        error: err,
+                    });
+                }
+                Err(_) => {
+                    whitelist_errors.push(WhitelistServerError {
+                        server_id,
+                        server_label,
+                        error: "Timeout memuat UFW whitelist (12s).".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
     let server_items: Vec<AccessServerItem> = servers
         .into_iter()
         .map(|s| AccessServerItem {
@@ -364,6 +502,8 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
         events: event_items,
         change_requests: change_request_items,
         banned_by_server,
+        whitelist,
+        whitelist_errors,
         detected_ip: detected,
         locked,
         is_owner,
@@ -383,6 +523,8 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
             events => data.events,
             changeRequests => data.change_requests,
             bannedByServer => data.banned_by_server,
+            whitelist => data.whitelist,
+            whitelistErrors => data.whitelist_errors,
             detectedIp => data.detected_ip,
             locked => data.locked,
             isOwner => data.is_owner,
@@ -1204,4 +1346,246 @@ pub async fn reject_change_request(
 
     session.flash("status", format!("Change Request #{} berhasil ditolak.", cr.id));
     Ok(Redirect::back())
+}
+
+pub async fn delete_whitelist_rule(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    input: ValidRequest<DeleteWhitelistRuleInput>,
+) -> laravel::Result<Redirect> {
+    let is_owner = ensure_owner_or_operator(&user).await?;
+    if !is_owner {
+        return Err(laravel::abort(403));
+    }
+    ensure_unlocked().await?;
+    enforce_access_rate_limit(user.id).await?;
+
+    if validate_whitelist_delete_port(input.port).is_err() {
+        return Err(laravel::abort(400));
+    }
+    let Ok(normalized_ip) = validate_single_ip(&input.ip).map(|a| a.to_string()) else {
+        return Err(laravel::abort(400));
+    };
+
+    let server = Server::find(input.server_id).await?.or_abort(404)?;
+    let detected = detect_client_ip(input.request());
+
+    let latest_rules = match list_all_rules(&server).await {
+        Ok(rules) => rules,
+        Err(err) => {
+            session.flash("error", format!("Gagal membaca daftar UFW terbaru: {err}"));
+            return Ok(Redirect::back());
+        }
+    };
+
+    let matched = match verify_whitelist_rule_match(&latest_rules, input.rule_number, input.port, &normalized_ip) {
+        Ok(m) => m,
+        Err(_) => return Err(laravel::abort(400)),
+    };
+
+    let (deleted, backup_path) = if !matched {
+        (0_i64, None)
+    } else {
+        match revoke_ufw_rule(&server, input.rule_number, input.port, &normalized_ip).await {
+            Ok(resp) => (resp.deleted.unwrap_or(1), resp.backup),
+            Err(err) => {
+                session.flash("error", format!("Gagal menghapus rule UFW: {err}"));
+                return Ok(Redirect::back());
+            }
+        }
+    };
+
+    if deleted > 0 {
+        let matching_rules = AccessRule::query()
+            .filter(
+                AccessRule::server_id.eq(server.id)
+                    & AccessRule::ip.eq(normalized_ip.as_str())
+                    & AccessRule::port.eq(input.port)
+                    & AccessRule::status.eq("active"),
+            )
+            .get()
+            .await?;
+        for mut ar in matching_rules {
+            let _ = update!(ar {
+                status: "revoked".to_owned(),
+                revoked_at: Some(laravel::now()),
+            })
+            .await;
+        }
+    }
+
+    AuditLog::record(
+        Some(user.id),
+        "access.whitelist.delete",
+        "ufw_rule",
+        Some(format!("{}:{}:{}", server.id, input.rule_number, normalized_ip)),
+        Some(serde_json::json!({
+            "server_id": server.id,
+            "server_label": server.label,
+            "rule_number": input.rule_number,
+            "port": input.port,
+            "ip": normalized_ip,
+            "deleted": deleted,
+            "backup": backup_path,
+        })),
+        Some(detected.ip.clone()),
+    )
+    .await?;
+
+    if deleted > 0 {
+        spawn_telegram(format!(
+            "🧹 [JagaServer] Whitelist rule #{} dihapus oleh {} (IP {}): {} {}:{} (backup: {})",
+            input.rule_number,
+            user.email,
+            detected.ip,
+            server.label,
+            normalized_ip,
+            input.port,
+            backup_path.as_deref().unwrap_or("-")
+        ));
+        session.flash(
+            "status",
+            format!(
+                "Rule #{} ({}:{}) dihapus (deleted={}). Backup: {}",
+                input.rule_number,
+                normalized_ip,
+                input.port,
+                deleted,
+                backup_path.as_deref().unwrap_or("-")
+            ),
+        );
+    } else {
+        session.flash(
+            "status",
+            format!(
+                "Rule #{} ({}:{}) sudah tidak ada di UFW (deleted=0).",
+                input.rule_number, normalized_ip, input.port
+            ),
+        );
+    }
+
+    Ok(Redirect::back())
+}
+
+pub async fn delete_all_whitelist_rules(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    input: ValidRequest<DeleteAllWhitelistInput>,
+) -> laravel::Result<Redirect> {
+    let is_owner = ensure_owner_or_operator(&user).await?;
+    if !is_owner {
+        return Err(laravel::abort(403));
+    }
+    ensure_unlocked().await?;
+    enforce_access_rate_limit(user.id).await?;
+
+    if validate_whitelist_delete_port(input.port).is_err()
+        || validate_whitelist_delete_all_confirm(input.port, &input.confirm).is_err()
+    {
+        return Err(laravel::abort(400));
+    }
+
+    let server = Server::find(input.server_id).await?.or_abort(404)?;
+    let detected = detect_client_ip(input.request());
+
+    let (deleted, backup_path) = match revoke_all_ufw_rules(&server, input.port).await {
+        Ok(resp) => (resp.deleted.unwrap_or(0), resp.backup),
+        Err(err) => {
+            session.flash("error", format!("Gagal menghapus semua rule UFW: {err}"));
+            return Ok(Redirect::back());
+        }
+    };
+
+    if deleted > 0 {
+        let active_rules = AccessRule::query()
+            .filter(
+                AccessRule::server_id.eq(server.id) & AccessRule::port.eq(input.port) & AccessRule::status.eq("active"),
+            )
+            .get()
+            .await?;
+        for mut ar in active_rules {
+            let _ = update!(ar {
+                status: "revoked".to_owned(),
+                revoked_at: Some(laravel::now()),
+            })
+            .await;
+        }
+    }
+
+    AuditLog::record(
+        Some(user.id),
+        "access.whitelist.delete_all",
+        "ufw_rule",
+        Some(format!("{}:port:{}", server.id, input.port)),
+        Some(serde_json::json!({
+            "server_id": server.id,
+            "server_label": server.label,
+            "port": input.port,
+            "deleted": deleted,
+            "backup": backup_path,
+        })),
+        Some(detected.ip.clone()),
+    )
+    .await?;
+
+    spawn_telegram(format!(
+        "🧹 [JagaServer] Whitelist delete-all port {} pada {} oleh {} (IP {}): {} rule dihapus (backup: {})",
+        input.port,
+        server.label,
+        user.email,
+        detected.ip,
+        deleted,
+        backup_path.as_deref().unwrap_or("-")
+    ));
+
+    session.flash(
+        "status",
+        format!(
+            "{} rule UFW port {} pada {} berhasil dihapus. Backup: {}",
+            deleted,
+            input.port,
+            server.label,
+            backup_path.as_deref().unwrap_or("-")
+        ),
+    );
+    Ok(Redirect::back())
+}
+
+#[cfg(test)]
+mod whitelist_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_3306_ports_and_bad_confirmations() {
+        assert!(validate_whitelist_delete_port(22).is_err());
+        assert!(validate_whitelist_delete_port(80).is_err());
+        assert!(validate_whitelist_delete_port(443).is_err());
+        assert!(validate_whitelist_delete_port(3306).is_ok());
+
+        assert!(validate_whitelist_delete_all_confirm(3306, "hapus semua 3306").is_err());
+        assert!(validate_whitelist_delete_all_confirm(3306, "HAPUS").is_err());
+        assert!(validate_whitelist_delete_all_confirm(3306, "HAPUS SEMUA 3306").is_ok());
+    }
+
+    #[test]
+    fn verifies_rule_number_matches_ip_and_port() {
+        let rules = vec![UfwRule {
+            number: 42,
+            port: 3306,
+            proto: "tcp".to_owned(),
+            source: "125.162.164.198".to_owned(),
+            comment: "jagaserver:rule-5".to_owned(),
+            v6: false,
+        }];
+        assert_eq!(
+            verify_whitelist_rule_match(&rules, 42, 3306, "125.162.164.198"),
+            Ok(true)
+        );
+        assert!(verify_whitelist_rule_match(&rules, 42, 3306, "203.0.113.7").is_err());
+        assert!(verify_whitelist_rule_match(&rules, 42, 22, "125.162.164.198").is_err());
+        assert_eq!(
+            verify_whitelist_rule_match(&rules, 99, 3306, "125.162.164.198"),
+            Ok(false)
+        );
+    }
 }

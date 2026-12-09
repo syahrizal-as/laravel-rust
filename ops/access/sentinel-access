@@ -118,7 +118,17 @@ PY
         validate_port "$port" || json_err "Port not in whitelist (22, 3306, 3456)" 64
 
         deleted="$(python3 - "$norm_ip" "$port" <<'PY'
-import re, subprocess, sys
+import fcntl, os, re, subprocess, sys
+
+lock_path = os.environ.get("SENTINEL_LOCK_FILE", "/run/lock/sentinel-access.lock")
+try:
+    lock_dir = os.path.dirname(lock_path)
+    if lock_dir:
+        os.makedirs(lock_dir, exist_ok=True)
+    lock_fd = open(lock_path, "a+")
+except OSError:
+    lock_fd = open("/tmp/sentinel-access.lock", "a+")
+fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
 
 ip = sys.argv[1]
 port = sys.argv[2]
@@ -148,6 +158,249 @@ PY
         else
             json_ok "revoke" "Deleted $deleted jagaserver rule(s) for $norm_ip:$port"
         fi
+        ;;
+
+    list-all)
+        out_json="$(python3 - <<'PY'
+import json, re, subprocess, sys
+
+def parse_ufw_allow_in(output_text):
+    rules = []
+    # Matches lines like:
+    # [ 1] 22/tcp                     ALLOW IN    Anywhere
+    # [42] 3306/tcp                   ALLOW IN    125.162.164.198            # jagaserver:rule-5
+    # [43] 3306/tcp (v6)              ALLOW IN    2001:db8::1 (v6)           # comment
+    line_re = re.compile(
+        r"^\[\s*(\d+)\]\s+(\d+)/(tcp|udp)(\s+\(v6\))?\s+ALLOW IN\s+(.+?)\s*$"
+    )
+    for raw_line in output_text.splitlines():
+        m = line_re.match(raw_line.strip())
+        if not m:
+            continue
+        number = int(m.group(1))
+        port = int(m.group(2))
+        proto = m.group(3).lower()
+        v6 = m.group(4) is not None
+        rest = m.group(5)
+        comment = ""
+        if "#" in rest:
+            src_part, comment_part = rest.split("#", 1)
+            comment = comment_part.strip()
+        else:
+            src_part = rest
+        src_clean = src_part.strip()
+        if src_clean.endswith("(v6)"):
+            v6 = True
+            src_clean = src_clean[:-4].strip()
+        source = src_clean.split()[0] if src_clean else ""
+        if not source:
+            continue
+        rules.append({
+            "number": number,
+            "port": port,
+            "proto": proto,
+            "source": source,
+            "comment": comment,
+            "v6": v6,
+        })
+    return rules
+
+try:
+    out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+    rules = parse_ufw_allow_in(out)
+    print(json.dumps({"ok": True, "action": "list-all", "rules": rules}))
+except Exception as exc:
+    print(json.dumps({"ok": False, "error": f"ufw list-all failed: {exc}"}))
+    sys.exit(1)
+PY
+)" || {
+            echo "$out_json"
+            exit 1
+        }
+        log_journal "list-all executed"
+        echo "$out_json"
+        ;;
+
+    revoke-rule)
+        rule_number="${1:-}"
+        port="${2:-}"
+        raw_ip="${3:-}"
+
+        if ! [[ "$rule_number" =~ ^[1-9][0-9]*$ ]]; then
+            json_err "Invalid rule number" 64
+        fi
+        if [[ "$port" != "3306" ]]; then
+            json_err "Only database port 3306 may be revoked via whitelist management (SSH/22 forbidden)" 64
+        fi
+        norm_ip="$(validate_ip "$raw_ip")" || json_err "Invalid IP address" 64
+
+        out_json="$(python3 - "$rule_number" "$port" "$norm_ip" <<'PY'
+import datetime, fcntl, json, os, re, shutil, subprocess, sys
+
+rule_num = int(sys.argv[1])
+target_port = int(sys.argv[2])
+target_ip = sys.argv[3]
+
+def parse_allow_in(output_text):
+    rules = []
+    line_re = re.compile(r"^\[\s*(\d+)\]\s+(\d+)/(tcp|udp)(\s+\(v6\))?\s+ALLOW IN\s+(.+?)\s*$")
+    for raw_line in output_text.splitlines():
+        m = line_re.match(raw_line.strip())
+        if not m:
+            continue
+        rest = m.group(5)
+        src_part = rest.split("#", 1)[0].strip()
+        if src_part.endswith("(v6)"):
+            src_part = src_part[:-4].strip()
+        source = src_part.split()[0] if src_part else ""
+        rules.append({
+            "number": int(m.group(1)),
+            "port": int(m.group(2)),
+            "source": source,
+        })
+    return rules
+
+def backup_ufw():
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base_dir = os.environ.get("SENTINEL_BACKUP_DIR", "/var/backups/jagaserver")
+    dest_dir = os.path.join(base_dir, f"ufw-{ts}-{os.getpid()}")
+    os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+    os.chmod(dest_dir, 0o700)
+    ufw_dir = os.environ.get("SENTINEL_UFW_DIR", "/etc/ufw")
+    copied = 0
+    for fname in ("user.rules", "user6.rules"):
+        src = os.path.join(ufw_dir, fname)
+        if os.path.isfile(src):
+            dst = os.path.join(dest_dir, fname)
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o600)
+            copied += 1
+    if copied == 0:
+        raise RuntimeError(f"No UFW rule files found in {ufw_dir} to backup")
+    return dest_dir
+
+lock_path = os.environ.get("SENTINEL_LOCK_FILE", "/run/lock/sentinel-access.lock")
+try:
+    lock_dir = os.path.dirname(lock_path)
+    if lock_dir:
+        os.makedirs(lock_dir, exist_ok=True)
+    lock_fd = open(lock_path, "a+")
+except OSError:
+    lock_fd = open("/tmp/sentinel-access.lock", "a+")
+fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+
+try:
+    before_out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+    before_rules = parse_allow_in(before_out)
+    matched = [r for r in before_rules if r["number"] == rule_num and r["port"] == target_port and r["source"] == target_ip]
+    if not matched:
+        print(json.dumps({"ok": True, "action": "revoke-rule", "deleted": 0, "backup": None}))
+        sys.exit(0)
+
+    before_pair_count = sum(1 for r in before_rules if r["port"] == target_port and r["source"] == target_ip)
+    backup_path = backup_ufw()
+
+    subprocess.run(["ufw", "--force", "delete", str(rule_num)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+    after_out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+    after_rules = parse_allow_in(after_out)
+    after_pair_count = sum(1 for r in after_rules if r["port"] == target_port and r["source"] == target_ip)
+    if after_pair_count >= before_pair_count:
+        raise RuntimeError("Rule verification failed after delete")
+
+    print(json.dumps({"ok": True, "action": "revoke-rule", "deleted": 1, "backup": backup_path}))
+except Exception as exc:
+    print(json.dumps({"ok": False, "error": f"revoke-rule failed: {exc}"}))
+    sys.exit(1)
+PY
+)" || {
+            log_journal "revoke-rule failed number=$rule_number port=$port ip=$norm_ip"
+            echo "$out_json"
+            exit 1
+        }
+        log_journal "revoke-rule ok number=$rule_number port=$port ip=$norm_ip"
+        echo "$out_json"
+        ;;
+
+    revoke-all)
+        port="${1:-}"
+        if [[ "$port" != "3306" ]]; then
+            json_err "Only database port 3306 may be revoked via revoke-all (SSH/22 forbidden)" 64
+        fi
+
+        out_json="$(python3 - "$port" <<'PY'
+import datetime, fcntl, json, os, re, shutil, subprocess, sys
+
+target_port = int(sys.argv[1])
+
+def parse_allow_in_for_port(output_text, port):
+    nums = []
+    line_re = re.compile(r"^\[\s*(\d+)\]\s+(\d+)/(tcp|udp)(\s+\(v6\))?\s+ALLOW IN\s+")
+    for raw_line in output_text.splitlines():
+        m = line_re.match(raw_line.strip())
+        if m and int(m.group(2)) == port:
+            nums.append(int(m.group(1)))
+    return nums
+
+def backup_ufw():
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base_dir = os.environ.get("SENTINEL_BACKUP_DIR", "/var/backups/jagaserver")
+    dest_dir = os.path.join(base_dir, f"ufw-{ts}-{os.getpid()}")
+    os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+    os.chmod(dest_dir, 0o700)
+    ufw_dir = os.environ.get("SENTINEL_UFW_DIR", "/etc/ufw")
+    copied = 0
+    for fname in ("user.rules", "user6.rules"):
+        src = os.path.join(ufw_dir, fname)
+        if os.path.isfile(src):
+            dst = os.path.join(dest_dir, fname)
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o600)
+            copied += 1
+    if copied == 0:
+        raise RuntimeError(f"No UFW rule files found in {ufw_dir} to backup")
+    return dest_dir
+
+lock_path = os.environ.get("SENTINEL_LOCK_FILE", "/run/lock/sentinel-access.lock")
+try:
+    lock_dir = os.path.dirname(lock_path)
+    if lock_dir:
+        os.makedirs(lock_dir, exist_ok=True)
+    lock_fd = open(lock_path, "a+")
+except OSError:
+    lock_fd = open("/tmp/sentinel-access.lock", "a+")
+fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+
+try:
+    before_out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+    nums = parse_allow_in_for_port(before_out, target_port)
+    if not nums:
+        print(json.dumps({"ok": True, "action": "revoke-all", "deleted": 0, "backup": None}))
+        sys.exit(0)
+
+    backup_path = backup_ufw()
+    deleted = 0
+    for n in sorted(nums, reverse=True):
+        subprocess.run(["ufw", "--force", "delete", str(n)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        deleted += 1
+
+    after_out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+    remaining = parse_allow_in_for_port(after_out, target_port)
+    if remaining:
+        raise RuntimeError(f"{len(remaining)} rule(s) still remain on port {target_port}")
+
+    print(json.dumps({"ok": True, "action": "revoke-all", "deleted": deleted, "backup": backup_path}))
+except Exception as exc:
+    print(json.dumps({"ok": False, "error": f"revoke-all failed: {exc}"}))
+    sys.exit(1)
+PY
+)" || {
+            log_journal "revoke-all failed port=$port"
+            echo "$out_json"
+            exit 1
+        }
+        log_journal "revoke-all ok port=$port"
+        echo "$out_json"
         ;;
 
     unban)

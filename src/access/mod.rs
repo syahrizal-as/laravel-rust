@@ -156,9 +156,23 @@ pub async fn is_access_locked() -> bool {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct UfwRule {
+    pub number: i64,
+    pub port: i32,
+    pub proto: String,
+    pub source: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub v6: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AccessHelperResponse {
     pub ok: bool,
+    #[serde(default)]
+    pub action: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
@@ -167,8 +181,73 @@ pub struct AccessHelperResponse {
     pub error: Option<String>,
     #[serde(default)]
     pub banned_ips: Option<Vec<String>>,
+    #[serde(default)]
+    pub rules: Option<Vec<UfwRule>>,
+    #[serde(default)]
+    pub deleted: Option<i64>,
+    #[serde(default)]
+    pub backup: Option<String>,
     #[serde(skip)]
     pub raw: String,
+}
+
+/// Parse `ufw status numbered` output and return only `ALLOW IN` rules (IPv4 and v6).
+pub fn parse_ufw_allow_in_lines(output: &str) -> Vec<UfwRule> {
+    let mut rules = Vec::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with('[') {
+            continue;
+        }
+        let Some(close_bracket) = line.find(']') else {
+            continue;
+        };
+        let Ok(number) = line[1..close_bracket].trim().parse::<i64>() else {
+            continue;
+        };
+        let after_num = line[close_bracket + 1..].trim();
+        let Some((left, right)) = after_num.split_once("ALLOW IN") else {
+            continue;
+        };
+
+        let left_trimmed = left.trim();
+        let mut v6 = left_trimmed.contains("(v6)");
+        let port_proto = left_trimmed.replace("(v6)", "");
+        let Some((port_str, proto_str)) = port_proto.trim().split_once('/') else {
+            continue;
+        };
+        let Ok(port) = port_str.trim().parse::<i32>() else {
+            continue;
+        };
+        let proto = proto_str.trim().to_ascii_lowercase();
+        if proto != "tcp" && proto != "udp" {
+            continue;
+        }
+
+        let (src_raw, comment) = match right.split_once('#') {
+            Some((s, c)) => (s.trim(), c.trim().to_owned()),
+            None => (right.trim(), String::new()),
+        };
+        let mut src_clean = src_raw;
+        if let Some(stripped) = src_clean.strip_suffix("(v6)") {
+            v6 = true;
+            src_clean = stripped.trim();
+        }
+        let source = src_clean.split_whitespace().next().unwrap_or("").to_owned();
+        if source.is_empty() {
+            continue;
+        }
+
+        rules.push(UfwRule {
+            number,
+            port,
+            proto,
+            source,
+            comment,
+            v6,
+        });
+    }
+    rules
 }
 
 async fn resolve_ssh_target_params(server: &Server) -> (u16, String) {
@@ -275,6 +354,36 @@ pub async fn run_sentinel_access(server: &Server, subcommand: &str) -> Result<Ac
     ))
 }
 
+pub async fn list_all_rules(server: &Server) -> Result<Vec<UfwRule>, String> {
+    let resp = run_sentinel_access(server, "list-all").await?;
+    Ok(resp.rules.unwrap_or_default())
+}
+
+pub async fn revoke_ufw_rule(
+    server: &Server,
+    number: i64,
+    port: i32,
+    ip: &str,
+) -> Result<AccessHelperResponse, String> {
+    if port != 3306 {
+        return Err("Hanya port 3306 yang boleh dihapus dari whitelist.".to_owned());
+    }
+    if number <= 0 {
+        return Err("Nomor rule UFW tidak valid.".to_owned());
+    }
+    let normalized_ip = validate_single_ip(ip)?.to_string();
+    let subcommand = format!("revoke-rule {number} {port} {normalized_ip}");
+    run_sentinel_access(server, &subcommand).await
+}
+
+pub async fn revoke_all_ufw_rules(server: &Server, port: i32) -> Result<AccessHelperResponse, String> {
+    if port != 3306 {
+        return Err("Hanya port 3306 yang boleh dihapus melalui revoke-all.".to_owned());
+    }
+    let subcommand = format!("revoke-all {port}");
+    run_sentinel_access(server, &subcommand).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +435,46 @@ mod tests {
         assert!(requires_approval("36.70.1.11", "36.70.1.10", 22, "1h"));
         assert!(requires_approval("36.70.1.10", "36.70.1.10", 3306, "1h"));
         assert!(requires_approval("36.70.1.10", "36.70.1.10", 22, "7d"));
+    }
+
+    #[test]
+    fn parses_ufw_allow_in_ipv4_ipv6_comments_duplicates_and_ignores_non_allow() {
+        let sample = "\
+Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] 22/tcp                     ALLOW IN    Anywhere
+[ 2] 80/tcp                     DENY IN     203.0.113.50
+[ 3] 3306/tcp                   ALLOW IN    125.162.164.198            # jagaserver:rule-5
+[ 4] 3306/tcp                   ALLOW IN    203.0.113.7                # Bos Mac MySQL
+[ 5] 3306/tcp                   ALLOW IN    203.0.113.7
+[ 6] 3306/tcp                   ALLOW OUT   198.51.100.1
+[ 7] 3306/tcp (v6)              ALLOW IN    2001:db8::1 (v6)           # ipv6 rule
+";
+        let rules = parse_ufw_allow_in_lines(sample);
+        assert_eq!(rules.len(), 5);
+        assert_eq!(rules[0].number, 1);
+        assert_eq!(rules[0].port, 22);
+        assert_eq!(rules[0].source, "Anywhere");
+        assert_eq!(rules[0].comment, "");
+        assert!(!rules[0].v6);
+
+        assert_eq!(rules[1].number, 3);
+        assert_eq!(rules[1].port, 3306);
+        assert_eq!(rules[1].source, "125.162.164.198");
+        assert_eq!(rules[1].comment, "jagaserver:rule-5");
+
+        assert_eq!(rules[2].number, 4);
+        assert_eq!(rules[2].comment, "Bos Mac MySQL");
+
+        assert_eq!(rules[3].number, 5);
+        assert_eq!(rules[3].source, "203.0.113.7");
+        assert_eq!(rules[3].comment, "");
+
+        assert_eq!(rules[4].number, 7);
+        assert_eq!(rules[4].source, "2001:db8::1");
+        assert_eq!(rules[4].comment, "ipv6 rule");
+        assert!(rules[4].v6);
     }
 }

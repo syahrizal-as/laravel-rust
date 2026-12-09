@@ -81,12 +81,32 @@ interface ChangeRequestItem {
     can_decide_inline?: boolean;
 }
 
+interface WhitelistItem {
+    server_id: number;
+    server_label: string;
+    number: number;
+    port: number;
+    proto: string;
+    source: string;
+    comment: string;
+    v6: boolean;
+    managed: boolean;
+}
+
+interface WhitelistServerError {
+    server_id: number;
+    server_label: string;
+    error: string;
+}
+
 export interface AccessFirewallData {
     servers: AccessServerItem[];
     rules: AccessRuleItem[];
     events: AccessEventItem[];
     changeRequests: ChangeRequestItem[];
     bannedByServer: BannedServerIps[];
+    whitelist?: WhitelistItem[];
+    whitelistErrors?: WhitelistServerError[];
     detectedIp: DetectedClientIp;
     locked: boolean;
     isOwner: boolean;
@@ -107,7 +127,10 @@ type ConfirmAction =
     | { type: 'revoke'; rule: AccessRuleItem; needsApproval: boolean }
     | { type: 'unban'; serverId: number; serverLabel: string; ip: string }
     | { type: 'cr_decide'; cr: ChangeRequestItem; decision: 'approve' | 'reject' }
-    | { type: 'lock' };
+    | { type: 'lock' }
+    | { type: 'wl_delete_one'; item: WhitelistItem }
+    | { type: 'wl_delete_bulk'; items: WhitelistItem[] }
+    | { type: 'wl_delete_all'; serverId: number; serverLabel: string; port: number; count: number };
 
 function formatWib(raw: string | null | undefined): string {
     if (!raw) return '-';
@@ -161,6 +184,8 @@ export default function AccessFirewallPanel({
     events,
     changeRequests,
     bannedByServer,
+    whitelist = [],
+    whitelistErrors = [],
     detectedIp,
     locked,
     isOwner,
@@ -179,11 +204,34 @@ export default function AccessFirewallPanel({
     const [notes, setNotes] = useState<string>('');
     const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
     const [lockConfirmation, setLockConfirmation] = useState<string>('');
+    const [deleteAllConfirm, setDeleteAllConfirm] = useState<string>('');
+    const [wlPortFilter, setWlPortFilter] = useState<string>('3306');
+    const [wlServerFilter, setWlServerFilter] = useState<string>('all');
+    const [selectedWlKeys, setSelectedWlKeys] = useState<Record<string, boolean>>({});
     const [submitting, setSubmitting] = useState<boolean>(false);
 
     const lockForm = useForm({ confirmation: '' });
 
+    const filteredWhitelist = useMemo(() => {
+        return whitelist.filter((item) => {
+            if (wlPortFilter !== 'all' && String(item.port) !== wlPortFilter) return false;
+            if (wlServerFilter !== 'all' && String(item.server_id) !== wlServerFilter) return false;
+            return true;
+        });
+    }, [whitelist, wlPortFilter, wlServerFilter]);
+
+    const uniqueWhitelistIps = useMemo(() => new Set(filteredWhitelist.map((w) => w.source)).size, [filteredWhitelist]);
+
+    const selectedWhitelistItems = useMemo(
+        () =>
+            filteredWhitelist.filter(
+                (w) => w.port === 3306 && selectedWlKeys[`${w.server_id}:${w.number}:${w.port}:${w.source}`],
+            ),
+        [filteredWhitelist, selectedWlKeys],
+    );
+
     const rulesPagination = usePagination(rules, 10);
+    const whitelistPagination = usePagination(filteredWhitelist, 15);
     const bannedPagination = usePagination(bannedByServer, 10);
     const crPagination = usePagination(changeRequests, 10);
     const eventsPagination = usePagination(events, 10);
@@ -293,6 +341,83 @@ export default function AccessFirewallPanel({
                         setSubmitting(false);
                         setConfirm(null);
                         setLockConfirmation('');
+                    },
+                },
+            );
+            return;
+        }
+
+        if (confirm.type === 'wl_delete_one') {
+            router.post(
+                '/access/whitelist/delete',
+                {
+                    server_id: confirm.item.server_id,
+                    rule_number: confirm.item.number,
+                    port: confirm.item.port,
+                    ip: confirm.item.source,
+                },
+                {
+                    preserveScroll: true,
+                    onSuccess: () => {
+                        setSelectedWlKeys({});
+                        router.reload({ only: ['whitelist', 'whitelistErrors', 'rules', 'events'] });
+                    },
+                    onFinish: () => {
+                        setSubmitting(false);
+                        setConfirm(null);
+                    },
+                },
+            );
+            return;
+        }
+
+        if (confirm.type === 'wl_delete_bulk') {
+            const queue = [...confirm.items].sort((a, b) => b.number - a.number);
+            const runNext = (idx: number) => {
+                if (idx >= queue.length) {
+                    setSelectedWlKeys({});
+                    setSubmitting(false);
+                    setConfirm(null);
+                    router.reload({ only: ['whitelist', 'whitelistErrors', 'rules', 'events'] });
+                    return;
+                }
+                const it = queue[idx];
+                router.post(
+                    '/access/whitelist/delete',
+                    {
+                        server_id: it.server_id,
+                        rule_number: it.number,
+                        port: it.port,
+                        ip: it.source,
+                    },
+                    {
+                        preserveScroll: true,
+                        onFinish: () => runNext(idx + 1),
+                    },
+                );
+            };
+            runNext(0);
+            return;
+        }
+
+        if (confirm.type === 'wl_delete_all') {
+            router.post(
+                '/access/whitelist/delete-all',
+                {
+                    server_id: confirm.serverId,
+                    port: confirm.port,
+                    confirm: deleteAllConfirm,
+                },
+                {
+                    preserveScroll: true,
+                    onSuccess: () => {
+                        setSelectedWlKeys({});
+                        router.reload({ only: ['whitelist', 'whitelistErrors', 'rules', 'events'] });
+                    },
+                    onFinish: () => {
+                        setSubmitting(false);
+                        setConfirm(null);
+                        setDeleteAllConfirm('');
                     },
                 },
             );
@@ -702,6 +827,196 @@ export default function AccessFirewallPanel({
                     />
                 </div>
 
+                {/* UFW Whitelist (All ALLOW IN Rules) */}
+                <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                        <div>
+                            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                                UFW Whitelist (Semua Rule ALLOW IN)
+                            </h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                {filteredWhitelist.length} rule · {uniqueWhitelistIps} IP unik
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <select
+                                value={wlServerFilter}
+                                onChange={(e) => {
+                                    setWlServerFilter(e.target.value);
+                                    whitelistPagination.setPage(1);
+                                }}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                            >
+                                <option value="all">Semua Server</option>
+                                {servers.map((s) => (
+                                    <option key={s.id} value={String(s.id)}>
+                                        {s.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <select
+                                value={wlPortFilter}
+                                onChange={(e) => {
+                                    setWlPortFilter(e.target.value);
+                                    whitelistPagination.setPage(1);
+                                }}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                            >
+                                <option value="3306">Port 3306 (MySQL)</option>
+                                <option value="all">Semua Port</option>
+                                <option value="22">Port 22 (SSH)</option>
+                                <option value="80">Port 80</option>
+                                <option value="443">Port 443</option>
+                            </select>
+                            {isOwner && selectedWhitelistItems.length > 0 && (
+                                <button
+                                    type="button"
+                                    disabled={locked}
+                                    onClick={() =>
+                                        setConfirm({ type: 'wl_delete_bulk', items: selectedWhitelistItems })
+                                    }
+                                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+                                >
+                                    Hapus terpilih ({selectedWhitelistItems.length})
+                                </button>
+                            )}
+                            {isOwner &&
+                                wlServerFilter !== 'all' &&
+                                whitelist.some((w) => String(w.server_id) === wlServerFilter && w.port === 3306) && (
+                                    <button
+                                        type="button"
+                                        disabled={locked}
+                                        onClick={() => {
+                                            const srv = servers.find((s) => String(s.id) === wlServerFilter);
+                                            if (!srv) return;
+                                            const count = whitelist.filter(
+                                                (w) => w.server_id === srv.id && w.port === 3306,
+                                            ).length;
+                                            setDeleteAllConfirm('');
+                                            setConfirm({
+                                                type: 'wl_delete_all',
+                                                serverId: srv.id,
+                                                serverLabel: srv.label,
+                                                port: 3306,
+                                                count,
+                                            });
+                                        }}
+                                        className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                                    >
+                                        Hapus semua 3306
+                                    </button>
+                                )}
+                        </div>
+                    </div>
+
+                    {whitelistErrors.length > 0 && (
+                        <div className="border-b border-amber-500/20 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+                            {whitelistErrors.map((err) => (
+                                <div key={err.server_id}>
+                                    • {err.server_label}: {err.error}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                            <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                                <tr>
+                                    {isOwner && <th className="w-8 px-4 py-2.5"></th>}
+                                    <th className="px-4 py-2.5">Server</th>
+                                    <th className="px-4 py-2.5">Port</th>
+                                    <th className="px-4 py-2.5">Source IP</th>
+                                    <th className="px-4 py-2.5">Komentar</th>
+                                    <th className="px-4 py-2.5">Jenis</th>
+                                    {isOwner && <th className="px-4 py-2.5 text-right">Aksi</th>}
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                                {whitelistPagination.paginatedItems.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={isOwner ? 7 : 5} className="px-4 py-5 text-center text-slate-500">
+                                            Tidak ada rule UFW ALLOW IN untuk filter ini.
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    whitelistPagination.paginatedItems.map((item) => {
+                                        const key = `${item.server_id}:${item.number}:${item.port}:${item.source}`;
+                                        const canDelete = isOwner && item.port === 3306;
+                                        return (
+                                            <tr key={key}>
+                                                {isOwner && (
+                                                    <td className="px-4 py-2.5">
+                                                        {canDelete && (
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={Boolean(selectedWlKeys[key])}
+                                                                onChange={(e) =>
+                                                                    setSelectedWlKeys((prev) => ({
+                                                                        ...prev,
+                                                                        [key]: e.target.checked,
+                                                                    }))
+                                                                }
+                                                            />
+                                                        )}
+                                                    </td>
+                                                )}
+                                                <td className="px-4 py-2.5 font-medium">{item.server_label}</td>
+                                                <td className="px-4 py-2.5 font-mono">
+                                                    #{item.number} · {item.port}/{item.proto}
+                                                    {item.v6 ? ' (v6)' : ''}
+                                                </td>
+                                                <td className="px-4 py-2.5 font-mono">{item.source}</td>
+                                                <td className="max-w-xs truncate px-4 py-2.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                                                    {item.comment || '-'}
+                                                </td>
+                                                <td className="px-4 py-2.5">
+                                                    <span
+                                                        className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                                            item.managed
+                                                                ? 'border-indigo-500/30 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                                                                : 'border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                                                        }`}
+                                                    >
+                                                        {item.managed ? 'JagaServer' : 'Manual'}
+                                                    </span>
+                                                </td>
+                                                {isOwner && (
+                                                    <td className="px-4 py-2.5 text-right">
+                                                        {canDelete ? (
+                                                            <button
+                                                                type="button"
+                                                                disabled={locked}
+                                                                onClick={() =>
+                                                                    setConfirm({ type: 'wl_delete_one', item })
+                                                                }
+                                                                className="rounded border border-rose-500/40 px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-300"
+                                                            >
+                                                                Hapus
+                                                            </button>
+                                                        ) : (
+                                                            <span className="text-[11px] text-slate-400">
+                                                                Protected
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                )}
+                                            </tr>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                    <TablePagination
+                        total={filteredWhitelist.length}
+                        page={whitelistPagination.page}
+                        pageSize={whitelistPagination.pageSize}
+                        onPageChange={whitelistPagination.setPage}
+                        onPageSizeChange={whitelistPagination.setPageSize}
+                    />
+                </div>
+
                 {/* Change Requests (Telegram Approval) */}
                 <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
                     <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
@@ -886,6 +1201,9 @@ export default function AccessFirewallPanel({
                                     ? 'Konfirmasi Approve Permintaan'
                                     : 'Konfirmasi Reject Permintaan')}
                             {confirm.type === 'lock' && 'Konfirmasi Kunci Access Control'}
+                            {confirm.type === 'wl_delete_one' && 'Konfirmasi Hapus Rule UFW'}
+                            {confirm.type === 'wl_delete_bulk' && 'Konfirmasi Hapus Rule Terpilih'}
+                            {confirm.type === 'wl_delete_all' && 'Konfirmasi Hapus Semua Rule 3306'}
                         </h3>
 
                         <div className="mt-3 space-y-2 text-sm text-slate-600 dark:text-slate-300">
@@ -973,6 +1291,48 @@ export default function AccessFirewallPanel({
                                     />
                                 </div>
                             )}
+
+                            {confirm.type === 'wl_delete_one' && (
+                                <ul className="space-y-1 rounded-lg bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
+                                    <li>Server: {confirm.item.server_label}</li>
+                                    <li>Rule: #{confirm.item.number}</li>
+                                    <li>
+                                        Target: {confirm.item.source}:{confirm.item.port}/{confirm.item.proto}
+                                    </li>
+                                    <li>Komentar: {confirm.item.comment || '-'}</li>
+                                </ul>
+                            )}
+
+                            {confirm.type === 'wl_delete_bulk' && (
+                                <div className="space-y-2">
+                                    <p>Hapus {confirm.items.length} rule UFW terpilih:</p>
+                                    <ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
+                                        {confirm.items.map((it) => (
+                                            <li key={`${it.server_id}:${it.number}:${it.source}`}>
+                                                • {it.server_label} #{it.number} {it.source}:{it.port}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+
+                            {confirm.type === 'wl_delete_all' && (
+                                <div className="space-y-3">
+                                    <p>
+                                        Anda akan menghapus <span className="font-semibold">{confirm.count} rule</span>{' '}
+                                        port <span className="font-mono font-semibold">{confirm.port}</span> pada{' '}
+                                        <span className="font-semibold">{confirm.serverLabel}</span>. Rule 22/80/443
+                                        tidak tersentuh dan backup UFW dibuat sebelum penghapusan.
+                                    </p>
+                                    <input
+                                        type="text"
+                                        value={deleteAllConfirm}
+                                        onChange={(e) => setDeleteAllConfirm(e.target.value)}
+                                        placeholder="Ketik HAPUS SEMUA 3306"
+                                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    />
+                                </div>
+                            )}
                         </div>
 
                         <div className="mt-5 flex justify-end gap-3">
@@ -986,7 +1346,12 @@ export default function AccessFirewallPanel({
                             </button>
                             <button
                                 type="button"
-                                disabled={submitting || (confirm.type === 'lock' && lockConfirmation.trim() !== 'LOCK')}
+                                disabled={
+                                    submitting ||
+                                    (confirm.type === 'lock' && lockConfirmation.trim() !== 'LOCK') ||
+                                    (confirm.type === 'wl_delete_all' &&
+                                        deleteAllConfirm.trim() !== `HAPUS SEMUA ${confirm.port}`)
+                                }
                                 onClick={executeConfirm}
                                 className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
                             >
