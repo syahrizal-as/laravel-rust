@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
@@ -12,7 +12,8 @@ use laravel::rate_limit::{self, Limit};
 use laravel::time::{SignedDuration, Timestamp};
 use laravel::validation::{ValidRequest, invalid};
 use serde::Serialize;
-use tokio::sync::Semaphore;
+use serde_json::{Value, json};
+use tokio::sync::{RwLock, Semaphore};
 
 use crate::access::{
     ACCESS_LOCKED_SETTING_KEY, ALLOWED_PORTS, UfwRule, detect_client_ip, is_access_locked, list_all_rules,
@@ -23,6 +24,24 @@ use crate::models::{AccessEvent, AccessRule, AuditLog, ChangeRequest, Menu, Prob
 use crate::notifications;
 
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+const WHITELIST_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+struct CachedWhitelist {
+    fetched_at: Instant,
+    rules: Vec<UfwRule>,
+}
+
+static WHITELIST_CACHE: OnceLock<RwLock<HashMap<i64, CachedWhitelist>>> = OnceLock::new();
+
+fn whitelist_cache() -> &'static RwLock<HashMap<i64, CachedWhitelist>> {
+    WHITELIST_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+async fn invalidate_whitelist_cache(server_id: i64) {
+    whitelist_cache().write().await.remove(&server_id);
+}
 
 fn generate_nonce() -> String {
     let mut buf = [0u8; 16];
@@ -419,65 +438,10 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
         });
     }
 
-    let sem = Arc::new(Semaphore::new(4));
-    let mut handles = Vec::new();
-    for server in &servers {
-        let has_secret = server
-            .secret_reference
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .is_some();
-        if !has_secret {
-            continue;
-        }
-        let permit = sem.clone();
-        let srv = server.clone();
-        handles.push(laravel::task::spawn(async move {
-            let _guard = permit.acquire_owned().await;
-            let res = tokio::time::timeout(Duration::from_secs(12), list_all_rules(&srv)).await;
-            (srv.id, srv.label.clone(), res)
-        }));
-    }
-
-    let mut whitelist = Vec::new();
-    let mut whitelist_errors = Vec::new();
-    for handle in handles {
-        if let Ok((server_id, server_label, outcome)) = handle.await {
-            match outcome {
-                Ok(Ok(ufw_rules)) => {
-                    for r in ufw_rules {
-                        let managed = r.comment.starts_with("jagaserver:");
-                        whitelist.push(WhitelistItem {
-                            server_id,
-                            server_label: server_label.clone(),
-                            number: r.number,
-                            port: r.port,
-                            proto: r.proto,
-                            source: r.source,
-                            comment: r.comment,
-                            v6: r.v6,
-                            managed,
-                        });
-                    }
-                }
-                Ok(Err(err)) => {
-                    whitelist_errors.push(WhitelistServerError {
-                        server_id,
-                        server_label,
-                        error: err,
-                    });
-                }
-                Err(_) => {
-                    whitelist_errors.push(WhitelistServerError {
-                        server_id,
-                        server_label,
-                        error: "Timeout memuat UFW whitelist (12s).".to_owned(),
-                    });
-                }
-            }
-        }
-    }
+    // Whitelist is lazy-loaded via GET /access/whitelist so /access and /access-control
+    // render immediately from DB without blocking on SSH handshakes.
+    let whitelist = Vec::new();
+    let whitelist_errors = Vec::new();
 
     let server_items: Vec<AccessServerItem> = servers
         .into_iter()
@@ -1348,6 +1312,132 @@ pub async fn reject_change_request(
     Ok(Redirect::back())
 }
 
+#[laravel::query]
+pub struct WhitelistQuery {
+    pub refresh: Option<String>,
+}
+
+pub async fn whitelist(
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<WhitelistQuery>,
+) -> laravel::Result<Json<Value>> {
+    ensure_owner_or_operator(&user).await?;
+
+    let force_refresh = query
+        .refresh
+        .as_deref()
+        .map(|v| matches!(v.trim(), "1" | "true"))
+        .unwrap_or(false);
+
+    let servers = Server::query()
+        .filter(Server::lifecycle_status.eq("active"))
+        .order_by(Server::label.asc())
+        .get()
+        .await?;
+
+    let mut whitelist = Vec::new();
+    let mut whitelist_errors = Vec::new();
+    let mut to_fetch = Vec::new();
+
+    {
+        let cache = whitelist_cache().read().await;
+        for server in &servers {
+            let has_secret = server
+                .secret_reference
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .is_some();
+            if !has_secret {
+                continue;
+            }
+            if !force_refresh
+                && let Some(entry) = cache.get(&server.id)
+                && entry.fetched_at.elapsed() < WHITELIST_CACHE_TTL
+            {
+                for r in &entry.rules {
+                    whitelist.push(WhitelistItem {
+                        server_id: server.id,
+                        server_label: server.label.clone(),
+                        number: r.number,
+                        port: r.port,
+                        proto: r.proto.clone(),
+                        source: r.source.clone(),
+                        comment: r.comment.clone(),
+                        v6: r.v6,
+                        managed: r.comment.starts_with("jagaserver:"),
+                    });
+                }
+                continue;
+            }
+            to_fetch.push(server.clone());
+        }
+    }
+
+    if !to_fetch.is_empty() {
+        let sem = Arc::new(Semaphore::new(4));
+        let mut handles = Vec::with_capacity(to_fetch.len());
+        for srv in to_fetch {
+            let permit = sem.clone();
+            handles.push(laravel::task::spawn(async move {
+                let _guard = permit.acquire_owned().await;
+                let res = tokio::time::timeout(Duration::from_secs(8), list_all_rules(&srv)).await;
+                (srv.id, srv.label.clone(), res)
+            }));
+        }
+
+        let mut cache_write = whitelist_cache().write().await;
+        for handle in handles {
+            if let Ok((server_id, server_label, outcome)) = handle.await {
+                match outcome {
+                    Ok(Ok(ufw_rules)) => {
+                        cache_write.insert(
+                            server_id,
+                            CachedWhitelist {
+                                fetched_at: Instant::now(),
+                                rules: ufw_rules.clone(),
+                            },
+                        );
+                        for r in ufw_rules {
+                            let managed = r.comment.starts_with("jagaserver:");
+                            whitelist.push(WhitelistItem {
+                                server_id,
+                                server_label: server_label.clone(),
+                                number: r.number,
+                                port: r.port,
+                                proto: r.proto,
+                                source: r.source,
+                                comment: r.comment,
+                                v6: r.v6,
+                                managed,
+                            });
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        whitelist_errors.push(WhitelistServerError {
+                            server_id,
+                            server_label,
+                            error: err,
+                        });
+                    }
+                    Err(_) => {
+                        whitelist_errors.push(WhitelistServerError {
+                            server_id,
+                            server_label,
+                            error: "Timeout memuat UFW whitelist (8s).".to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "whitelist": whitelist,
+        "whitelistErrors": whitelist_errors,
+    })))
+}
+
 pub async fn delete_whitelist_rule(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -1413,6 +1503,7 @@ pub async fn delete_whitelist_rule(
             .await;
         }
     }
+    invalidate_whitelist_cache(server.id).await;
 
     AuditLog::record(
         Some(user.id),
@@ -1511,6 +1602,7 @@ pub async fn delete_all_whitelist_rules(
             .await;
         }
     }
+    invalidate_whitelist_cache(server.id).await;
 
     AuditLog::record(
         Some(user.id),

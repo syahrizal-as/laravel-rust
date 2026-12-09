@@ -1,5 +1,5 @@
 import { router, useForm, usePage } from '@inertiajs/react';
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import TablePagination, { usePagination } from './TablePagination';
 import type { SharedProps } from '../types';
 
@@ -208,17 +208,45 @@ export default function AccessFirewallPanel({
     const [wlPortFilter, setWlPortFilter] = useState<string>('3306');
     const [wlServerFilter, setWlServerFilter] = useState<string>('all');
     const [selectedWlKeys, setSelectedWlKeys] = useState<Record<string, boolean>>({});
+    const [whitelistState, setWhitelistState] = useState<WhitelistItem[]>(whitelist);
+    const [whitelistErrorsState, setWhitelistErrorsState] = useState<WhitelistServerError[]>(whitelistErrors);
+    const [whitelistLoading, setWhitelistLoading] = useState<boolean>(false);
     const [submitting, setSubmitting] = useState<boolean>(false);
+
+    const loadWhitelist = useCallback(async (forceRefresh = false) => {
+        setWhitelistLoading(true);
+        try {
+            const res = await fetch(forceRefresh ? '/access/whitelist?refresh=1' : '/access/whitelist', {
+                headers: { Accept: 'application/json' },
+                credentials: 'same-origin',
+            });
+            if (!res.ok) return;
+            const json = (await res.json()) as {
+                whitelist?: WhitelistItem[];
+                whitelistErrors?: WhitelistServerError[];
+            };
+            if (Array.isArray(json.whitelist)) setWhitelistState(json.whitelist);
+            if (Array.isArray(json.whitelistErrors)) setWhitelistErrorsState(json.whitelistErrors);
+        } catch {
+            // keep previous state on transient network error
+        } finally {
+            setWhitelistLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void loadWhitelist(false);
+    }, [loadWhitelist]);
 
     const lockForm = useForm({ confirmation: '' });
 
     const filteredWhitelist = useMemo(() => {
-        return whitelist.filter((item) => {
+        return whitelistState.filter((item) => {
             if (wlPortFilter !== 'all' && String(item.port) !== wlPortFilter) return false;
             if (wlServerFilter !== 'all' && String(item.server_id) !== wlServerFilter) return false;
             return true;
         });
-    }, [whitelist, wlPortFilter, wlServerFilter]);
+    }, [whitelistState, wlPortFilter, wlServerFilter]);
 
     const uniqueWhitelistIps = useMemo(() => new Set(filteredWhitelist.map((w) => w.source)).size, [filteredWhitelist]);
 
@@ -360,7 +388,8 @@ export default function AccessFirewallPanel({
                     preserveScroll: true,
                     onSuccess: () => {
                         setSelectedWlKeys({});
-                        router.reload({ only: ['whitelist', 'whitelistErrors', 'rules', 'events'] });
+                        void loadWhitelist(true);
+                        router.reload({ only: ['rules', 'events'] });
                     },
                     onFinish: () => {
                         setSubmitting(false);
@@ -378,7 +407,8 @@ export default function AccessFirewallPanel({
                     setSelectedWlKeys({});
                     setSubmitting(false);
                     setConfirm(null);
-                    router.reload({ only: ['whitelist', 'whitelistErrors', 'rules', 'events'] });
+                    void loadWhitelist(true);
+                    router.reload({ only: ['rules', 'events'] });
                     return;
                 }
                 const it = queue[idx];
@@ -412,7 +442,8 @@ export default function AccessFirewallPanel({
                     preserveScroll: true,
                     onSuccess: () => {
                         setSelectedWlKeys({});
-                        router.reload({ only: ['whitelist', 'whitelistErrors', 'rules', 'events'] });
+                        void loadWhitelist(true);
+                        router.reload({ only: ['rules', 'events'] });
                     },
                     onFinish: () => {
                         setSubmitting(false);
@@ -835,10 +866,20 @@ export default function AccessFirewallPanel({
                                 UFW Whitelist (Semua Rule ALLOW IN)
                             </h2>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {filteredWhitelist.length} rule · {uniqueWhitelistIps} IP unik
+                                {whitelistLoading
+                                    ? 'Memuat whitelist dari server...'
+                                    : `${filteredWhitelist.length} rule · ${uniqueWhitelistIps} IP unik`}
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                disabled={whitelistLoading}
+                                onClick={() => void loadWhitelist(true)}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                                {whitelistLoading ? 'Memuat...' : 'Refresh'}
+                            </button>
                             <select
                                 value={wlServerFilter}
                                 onChange={(e) => {
@@ -882,14 +923,16 @@ export default function AccessFirewallPanel({
                             )}
                             {isOwner &&
                                 wlServerFilter !== 'all' &&
-                                whitelist.some((w) => String(w.server_id) === wlServerFilter && w.port === 3306) && (
+                                whitelistState.some(
+                                    (w) => String(w.server_id) === wlServerFilter && w.port === 3306,
+                                ) && (
                                     <button
                                         type="button"
                                         disabled={locked}
                                         onClick={() => {
                                             const srv = servers.find((s) => String(s.id) === wlServerFilter);
                                             if (!srv) return;
-                                            const count = whitelist.filter(
+                                            const count = whitelistState.filter(
                                                 (w) => w.server_id === srv.id && w.port === 3306,
                                             ).length;
                                             setDeleteAllConfirm('');
@@ -909,9 +952,9 @@ export default function AccessFirewallPanel({
                         </div>
                     </div>
 
-                    {whitelistErrors.length > 0 && (
+                    {whitelistErrorsState.length > 0 && (
                         <div className="border-b border-amber-500/20 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
-                            {whitelistErrors.map((err) => (
+                            {whitelistErrorsState.map((err) => (
                                 <div key={err.server_id}>
                                     • {err.server_label}: {err.error}
                                 </div>
