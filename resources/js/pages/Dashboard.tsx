@@ -7,6 +7,10 @@ import type { AlertItem } from '../types';
 
 interface FleetSummary {
     total_servers: number;
+    ssh_servers: number;
+    s3_servers: number;
+    http_only_servers: number;
+    s3_public_total_bytes?: number;
     critical: number;
     unreachable: number;
     warning: number;
@@ -19,6 +23,10 @@ interface FleetServerCard {
     label: string;
     hostname: string;
     provider: string;
+    collector_type: string;
+    is_public_s3?: boolean;
+    s3_total_size_bytes?: number | null;
+    s3_object_count?: number | null;
     lifecycle_status: string;
     overall_status: string;
     open_critical: number;
@@ -90,6 +98,34 @@ const STATUS_STYLE: Record<string, string> = {
     UNKNOWN:
         'border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300',
 };
+
+function formatStorageBytes(bytes: number): string {
+    if (bytes >= 1_000_000_000_000) return `${(bytes / 1_000_000_000_000).toFixed(2)} TB`;
+    if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+    if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+    if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(1)} KB`;
+    return `${bytes} B`;
+}
+
+function collectorBadge(collectorType: string): { label: string; className: string } {
+    if (collectorType === 's3') {
+        return {
+            label: 'S3',
+            className: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+        };
+    }
+    if (collectorType === 'http_only') {
+        return {
+            label: 'HTTP',
+            className: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+        };
+    }
+    return {
+        label: 'SSH',
+        className:
+            'border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    };
+}
 
 function formatObservedWib(raw: string | null): string {
     if (!raw) return 'N/A';
@@ -227,7 +263,16 @@ export default function Dashboard({
                         <div className="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
                             {fleetSummary.total_servers}
                         </div>
-                        <div className="mt-1 text-[11px] text-slate-400">Non-retired hosts</div>
+                        <div className="mt-1 text-[11px] text-slate-400">
+                            Non-retired hosts · {fleetSummary.ssh_servers} SSH · {fleetSummary.s3_servers} S3
+                            {fleetSummary.http_only_servers > 0 ? ` · ${fleetSummary.http_only_servers} HTTP` : ''}
+                        </div>
+                        {typeof fleetSummary.s3_public_total_bytes === 'number' &&
+                            fleetSummary.s3_public_total_bytes > 0 && (
+                                <div className="mt-1 font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                                    Ukuran Public: {formatStorageBytes(fleetSummary.s3_public_total_bytes)}
+                                </div>
+                            )}
                     </div>
                     <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4">
                         <div className="text-xs text-rose-700 dark:text-rose-300">Critical / Unreachable</div>
@@ -361,58 +406,60 @@ export default function Dashboard({
                         </span>
                     </div>
                     <div className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                        {servers.length === 0 ? (
+                        {servers.filter((s) => s.collector_type === 'ssh').length === 0 ? (
                             <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
-                                No active servers registered.
+                                No active SSH servers registered.
                             </div>
                         ) : (
-                            servers.map((srv) => {
-                                const activeCount = srv.fail2ban_currently_banned ?? srv.fail2ban_banned_ips.length;
-                                const totalBanned = srv.fail2ban_total_banned;
+                            servers
+                                .filter((s) => s.collector_type === 'ssh')
+                                .map((srv) => {
+                                    const activeCount = srv.fail2ban_currently_banned ?? srv.fail2ban_banned_ips.length;
+                                    const totalBanned = srv.fail2ban_total_banned;
 
-                                return (
-                                    <div key={srv.id} className="px-5 py-3 text-xs">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2">
-                                                <Link
-                                                    href={`/servers/${srv.id}`}
-                                                    className="font-semibold text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
-                                                >
-                                                    {srv.label}
-                                                </Link>
-                                                <span className="font-mono text-slate-500 dark:text-slate-400">
-                                                    — {activeCount} IP aktif
-                                                    {totalBanned !== null ? ` · ${totalBanned} ban kumulatif` : ''}
-                                                </span>
+                                    return (
+                                        <div key={srv.id} className="px-5 py-3 text-xs">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2">
+                                                    <Link
+                                                        href={`/servers/${srv.id}`}
+                                                        className="font-semibold text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
+                                                    >
+                                                        {srv.label}
+                                                    </Link>
+                                                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                                                        — {activeCount} IP aktif
+                                                        {totalBanned !== null ? ` · ${totalBanned} ban kumulatif` : ''}
+                                                    </span>
+                                                </div>
+                                                {srv.fail2ban_active === null ? (
+                                                    <span className="font-mono text-[11px] text-slate-400">N/A</span>
+                                                ) : activeCount === 0 ? (
+                                                    <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                                        CLEAN
+                                                    </span>
+                                                ) : (
+                                                    <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                                                        {activeCount} BANNED
+                                                    </span>
+                                                )}
                                             </div>
-                                            {srv.fail2ban_active === null ? (
-                                                <span className="font-mono text-[11px] text-slate-400">N/A</span>
-                                            ) : activeCount === 0 ? (
-                                                <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                                                    CLEAN
-                                                </span>
-                                            ) : (
-                                                <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
-                                                    {activeCount} BANNED
-                                                </span>
+                                            {srv.fail2ban_banned_ips.length > 0 && (
+                                                <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono">
+                                                    {srv.fail2ban_banned_ips.map((ip) => (
+                                                        <span
+                                                            key={ip}
+                                                            className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
+                                                        >
+                                                            <span>{ip}</span>
+                                                            <IpGeoBadge geo={ipGeo[ip]} />
+                                                        </span>
+                                                    ))}
+                                                </div>
                                             )}
                                         </div>
-                                        {srv.fail2ban_banned_ips.length > 0 && (
-                                            <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono">
-                                                {srv.fail2ban_banned_ips.map((ip) => (
-                                                    <span
-                                                        key={ip}
-                                                        className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
-                                                    >
-                                                        <span>{ip}</span>
-                                                        <IpGeoBadge geo={ipGeo[ip]} />
-                                                    </span>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })
+                                    );
+                                })
                         )}
                     </div>
                 </section>
@@ -486,10 +533,11 @@ export default function Dashboard({
                             <thead>
                                 <tr className="border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
                                     <th className="px-5 py-3">Server</th>
+                                    <th className="px-5 py-3">Type</th>
                                     <th className="px-5 py-3">Status</th>
                                     <th className="px-5 py-3">CPU (1m)</th>
                                     <th className="px-5 py-3">RAM Used</th>
-                                    <th className="px-5 py-3">Disk</th>
+                                    <th className="px-5 py-3">Disk / Public</th>
                                     <th className="px-5 py-3">Fail2ban</th>
                                     <th className="px-5 py-3">Last Collection</th>
                                 </tr>
@@ -498,7 +546,7 @@ export default function Dashboard({
                                 {servers.length === 0 ? (
                                     <tr>
                                         <td
-                                            colSpan={7}
+                                            colSpan={8}
                                             className="px-5 py-8 text-center text-sm text-slate-500 dark:text-slate-400"
                                         >
                                             No active servers registered.
@@ -506,6 +554,7 @@ export default function Dashboard({
                                     </tr>
                                 ) : (
                                     servers.map((srv) => {
+                                        const typeBadge = collectorBadge(srv.collector_type);
                                         const ramPct =
                                             srv.ram_total_mb && srv.ram_available_mb !== null
                                                 ? Math.round(
@@ -526,6 +575,13 @@ export default function Dashboard({
                                                     <div className="font-mono text-xs text-slate-500 dark:text-slate-400">
                                                         {srv.hostname}
                                                     </div>
+                                                </td>
+                                                <td className="px-5 py-3">
+                                                    <span
+                                                        className={`inline-flex rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${typeBadge.className}`}
+                                                    >
+                                                        {typeBadge.label}
+                                                    </span>
                                                 </td>
                                                 <td className="px-5 py-3">
                                                     <span
@@ -564,7 +620,35 @@ export default function Dashboard({
                                                     )}
                                                 </td>
                                                 <td className="px-5 py-3 font-mono text-xs text-slate-700 dark:text-slate-200">
-                                                    {srv.disk_usage_pct !== null ? `${srv.disk_usage_pct}%` : 'N/A'}
+                                                    {srv.collector_type === 's3' ? (
+                                                        srv.is_public_s3 ? (
+                                                            typeof srv.s3_total_size_bytes === 'number' ? (
+                                                                <div>
+                                                                    <div className="font-semibold text-sky-700 dark:text-sky-300">
+                                                                        {formatStorageBytes(srv.s3_total_size_bytes)}
+                                                                    </div>
+                                                                    {typeof srv.s3_object_count === 'number' && (
+                                                                        <div className="text-[11px] text-slate-400">
+                                                                            {srv.s3_object_count.toLocaleString(
+                                                                                'en-US',
+                                                                            )}{' '}
+                                                                            obj
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            ) : (
+                                                                <span className="text-slate-400">Tidak tersedia</span>
+                                                            )
+                                                        ) : typeof srv.s3_total_size_bytes === 'number' ? (
+                                                            formatStorageBytes(srv.s3_total_size_bytes)
+                                                        ) : (
+                                                            'N/A'
+                                                        )
+                                                    ) : srv.disk_usage_pct !== null ? (
+                                                        `${srv.disk_usage_pct}%`
+                                                    ) : (
+                                                        'N/A'
+                                                    )}
                                                 </td>
                                                 <td className="px-5 py-3 font-mono text-xs">
                                                     {srv.fail2ban_active === null ? (
@@ -606,58 +690,60 @@ export default function Dashboard({
                         </span>
                     </div>
                     <div className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                        {servers.length === 0 ? (
+                        {servers.filter((s) => s.collector_type === 'ssh').length === 0 ? (
                             <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
-                                No active servers registered.
+                                No active SSH servers registered.
                             </div>
                         ) : (
-                            servers.map((srv) => {
-                                const activeCount = srv.fail2ban_currently_banned ?? srv.fail2ban_banned_ips.length;
-                                const totalBanned = srv.fail2ban_total_banned;
+                            servers
+                                .filter((s) => s.collector_type === 'ssh')
+                                .map((srv) => {
+                                    const activeCount = srv.fail2ban_currently_banned ?? srv.fail2ban_banned_ips.length;
+                                    const totalBanned = srv.fail2ban_total_banned;
 
-                                return (
-                                    <div key={srv.id} className="px-5 py-3 text-xs">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2">
-                                                <Link
-                                                    href={`/servers/${srv.id}`}
-                                                    className="font-semibold text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
-                                                >
-                                                    {srv.label}
-                                                </Link>
-                                                <span className="font-mono text-slate-500 dark:text-slate-400">
-                                                    — {activeCount} IP aktif
-                                                    {totalBanned !== null ? ` · ${totalBanned} ban kumulatif` : ''}
-                                                </span>
+                                    return (
+                                        <div key={srv.id} className="px-5 py-3 text-xs">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2">
+                                                    <Link
+                                                        href={`/servers/${srv.id}`}
+                                                        className="font-semibold text-slate-900 hover:text-sky-600 dark:text-white dark:hover:text-sky-300"
+                                                    >
+                                                        {srv.label}
+                                                    </Link>
+                                                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                                                        — {activeCount} IP aktif
+                                                        {totalBanned !== null ? ` · ${totalBanned} ban kumulatif` : ''}
+                                                    </span>
+                                                </div>
+                                                {srv.fail2ban_active === null ? (
+                                                    <span className="font-mono text-[11px] text-slate-400">N/A</span>
+                                                ) : activeCount === 0 ? (
+                                                    <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                                        CLEAN
+                                                    </span>
+                                                ) : (
+                                                    <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                                                        {activeCount} BANNED
+                                                    </span>
+                                                )}
                                             </div>
-                                            {srv.fail2ban_active === null ? (
-                                                <span className="font-mono text-[11px] text-slate-400">N/A</span>
-                                            ) : activeCount === 0 ? (
-                                                <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                                                    CLEAN
-                                                </span>
-                                            ) : (
-                                                <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
-                                                    {activeCount} BANNED
-                                                </span>
+                                            {srv.fail2ban_banned_ips.length > 0 && (
+                                                <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono">
+                                                    {srv.fail2ban_banned_ips.map((ip) => (
+                                                        <span
+                                                            key={ip}
+                                                            className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
+                                                        >
+                                                            <span>{ip}</span>
+                                                            <IpGeoBadge geo={ipGeo[ip]} />
+                                                        </span>
+                                                    ))}
+                                                </div>
                                             )}
                                         </div>
-                                        {srv.fail2ban_banned_ips.length > 0 && (
-                                            <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono">
-                                                {srv.fail2ban_banned_ips.map((ip) => (
-                                                    <span
-                                                        key={ip}
-                                                        className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
-                                                    >
-                                                        <span>{ip}</span>
-                                                        <IpGeoBadge geo={ipGeo[ip]} />
-                                                    </span>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })
+                                    );
+                                })
                         )}
                     </div>
                 </section>

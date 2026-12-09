@@ -59,6 +59,16 @@ pub struct NewIngestTokenInput {
 pub struct ServerFilters {
     pub lifecycle: Option<String>,
     pub q: Option<String>,
+    pub collector_type: Option<String>,
+}
+
+pub fn normalize_collector_filter(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(str::trim) {
+        Some("ssh") => Some("ssh"),
+        Some("s3") => Some("s3"),
+        Some("http_only") => Some("http_only"),
+        _ => None,
+    }
 }
 
 #[laravel::input]
@@ -134,6 +144,10 @@ pub async fn index(
         query = query.filter(Server::label.like(&pattern) | Server::hostname.like(&pattern));
     }
 
+    if let Some(collector_type) = normalize_collector_filter(filters.collector_type.as_deref()) {
+        query = query.filter(Server::collector_type.eq(collector_type));
+    }
+
     let servers = query.get().await?;
     let can_manage = user.has_permission("servers.manage").await?;
 
@@ -144,6 +158,7 @@ pub async fn index(
             filters => serde_json::json!({
                 "lifecycle": filters.lifecycle,
                 "q": filters.q,
+                "collector_type": filters.collector_type,
             }),
             canManage => can_manage,
         },
@@ -638,4 +653,19 @@ async fn set_ssh_port_for_server(server: &Server, port: i32) -> laravel::Result<
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collector_filter_accepts_known_types_and_ignores_invalid() {
+        assert_eq!(normalize_collector_filter(Some("s3")), Some("s3"));
+        assert_eq!(normalize_collector_filter(Some("ssh")), Some("ssh"));
+        assert_eq!(normalize_collector_filter(Some("http_only")), Some("http_only"));
+        assert_eq!(normalize_collector_filter(Some("invalid")), None);
+        assert_eq!(normalize_collector_filter(Some("")), None);
+        assert_eq!(normalize_collector_filter(None), None);
+    }
 }

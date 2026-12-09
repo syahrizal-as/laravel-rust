@@ -10,6 +10,7 @@ interface ServersIndexProps {
     filters: {
         lifecycle?: string | null;
         q?: string | null;
+        collector_type?: string | null;
     };
     canManage: boolean;
 }
@@ -25,6 +26,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
     const [showCreate, setShowCreate] = useState(false);
     const [search, setSearch] = useState(filters.q ?? '');
     const [lifecycle, setLifecycle] = useState(filters.lifecycle ?? '');
+    const [collectorType, setCollectorType] = useState(filters.collector_type ?? '');
     const pagination = usePagination(servers, 15);
 
     const { data, setData, post, processing, errors, reset, transform } = useForm({
@@ -44,7 +46,16 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
 
     const applyFilter = (e: FormEvent) => {
         e.preventDefault();
-        router.get('/servers', { q: search || undefined, lifecycle: lifecycle || undefined }, { preserveState: true });
+        pagination.setPage(1);
+        router.get(
+            '/servers',
+            {
+                q: search || undefined,
+                lifecycle: lifecycle || undefined,
+                collector_type: collectorType || undefined,
+            },
+            { preserveState: true },
+        );
     };
 
     const submitCreate = (e: FormEvent) => {
@@ -83,6 +94,17 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                             <option value="maintenance">Maintenance</option>
                             <option value="retired">Retired</option>
                             <option value="unknown">Unknown</option>
+                        </select>
+                        <select
+                            value={collectorType}
+                            onChange={(e) => setCollectorType(e.target.value)}
+                            aria-label="Collector type"
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
+                        >
+                            <option value="">All collectors</option>
+                            <option value="ssh">SSH</option>
+                            <option value="s3">S3</option>
+                            <option value="http_only">HTTP only</option>
                         </select>
                         <button
                             type="submit"
