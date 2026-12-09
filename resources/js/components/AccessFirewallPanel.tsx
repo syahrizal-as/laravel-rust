@@ -269,6 +269,7 @@ export default function AccessFirewallPanel({
         [bannedByServer, detectedIp.ip],
     );
 
+    const HERMES_IP = '103.153.189.177';
     const effectiveIp = isOwner ? targetIp.trim() || detectedIp.ip : detectedIp.ip;
     const allowNeedsApproval = effectiveIp !== detectedIp.ip || port === 3306 || ttl === '7d';
 
@@ -286,6 +287,48 @@ export default function AccessFirewallPanel({
             ttl,
             notes,
             needsApproval: allowNeedsApproval,
+        });
+    }
+
+    function openAllowHermesConfirm() {
+        if (locked || !serverId) return;
+        const srv = servers.find((s) => s.id === Number(serverId));
+        if (!srv) return;
+        setConfirm({
+            type: 'allow',
+            serverId: srv.id,
+            serverLabel: srv.label,
+            ip: HERMES_IP,
+            port,
+            ttl,
+            notes: notes.trim() || 'Akses Hermes',
+            needsApproval: HERMES_IP !== detectedIp.ip || port === 3306 || ttl === '7d',
+        });
+    }
+
+    const wlKey = (w: WhitelistItem) => `${w.server_id}:${w.number}:${w.port}:${w.source}`;
+    const selectablePageWhitelist = whitelistPagination.paginatedItems.filter((w) => w.port === 3306);
+    const selectableAllWhitelist = filteredWhitelist.filter((w) => w.port === 3306);
+    const allPageWlSelected =
+        selectablePageWhitelist.length > 0 && selectablePageWhitelist.every((w) => Boolean(selectedWlKeys[wlKey(w)]));
+
+    function toggleSelectAllPageWhitelist(checked: boolean) {
+        setSelectedWlKeys((prev) => {
+            const next = { ...prev };
+            for (const item of selectablePageWhitelist) {
+                next[wlKey(item)] = checked;
+            }
+            return next;
+        });
+    }
+
+    function selectAllFilteredWhitelist() {
+        setSelectedWlKeys((prev) => {
+            const next = { ...prev };
+            for (const item of selectableAllWhitelist) {
+                next[wlKey(item)] = true;
+            }
+            return next;
         });
     }
 
@@ -659,6 +702,14 @@ export default function AccessFirewallPanel({
                             >
                                 Izinkan IP saya
                             </button>
+                            <button
+                                type="button"
+                                disabled={locked || !serverId}
+                                onClick={openAllowHermesConfirm}
+                                className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-sm font-medium text-sky-700 transition hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-sky-300"
+                            >
+                                Izinkan IP Hermes ({HERMES_IP})
+                            </button>
                         </div>
                     </form>
                 </div>
@@ -909,6 +960,23 @@ export default function AccessFirewallPanel({
                                 <option value="80">Port 80</option>
                                 <option value="443">Port 443</option>
                             </select>
+                            {isOwner && selectableAllWhitelist.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (selectedWhitelistItems.length === selectableAllWhitelist.length) {
+                                            setSelectedWlKeys({});
+                                        } else {
+                                            selectAllFilteredWhitelist();
+                                        }
+                                    }}
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                                >
+                                    {selectedWhitelistItems.length === selectableAllWhitelist.length
+                                        ? 'Batal pilih semua'
+                                        : `Pilih semua (${selectableAllWhitelist.length})`}
+                                </button>
+                            )}
                             {isOwner && selectedWhitelistItems.length > 0 && (
                                 <button
                                     type="button"
@@ -966,7 +1034,19 @@ export default function AccessFirewallPanel({
                         <table className="w-full text-left text-xs">
                             <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                                 <tr>
-                                    {isOwner && <th className="w-8 px-4 py-2.5"></th>}
+                                    {isOwner && (
+                                        <th className="w-8 px-4 py-2.5">
+                                            {selectablePageWhitelist.length > 0 && (
+                                                <input
+                                                    type="checkbox"
+                                                    checked={allPageWlSelected}
+                                                    onChange={(e) => toggleSelectAllPageWhitelist(e.target.checked)}
+                                                    aria-label="Pilih semua rule di halaman ini"
+                                                    title="Pilih semua rule 3306 di halaman ini"
+                                                />
+                                            )}
+                                        </th>
+                                    )}
                                     <th className="px-4 py-2.5">Server</th>
                                     <th className="px-4 py-2.5">Port</th>
                                     <th className="px-4 py-2.5">Source IP</th>
