@@ -81,6 +81,7 @@ pub fn routes(route: &mut Router) {
         );
 
         route.get("/access", access::index);
+        route.get("/access/whitelist", access::whitelist);
         route.post("/access/unban", access::unban);
         route.post("/access/rules", access::store_rule);
         route.delete("/access/rules/{access_rule}", access::destroy_rule);
