@@ -116,6 +116,17 @@ function formatUptime(seconds: number | undefined): string {
     return `${minutes}m`;
 }
 
+function isPublicBackupSentinel(tags: string[] | undefined, prefix: string): boolean {
+    return Array.isArray(tags) && tags.includes('public') && prefix.endsWith('/.backup_manifest.json');
+}
+
+function formatS3Prefix(prefix: string, isPublicSentinel: boolean): string {
+    if (isPublicSentinel) {
+        return prefix.slice(0, -'.backup_manifest.json'.length);
+    }
+    return prefix || '(root)';
+}
+
 const TAB_DESCRIPTIONS: Record<TabKey, string> = {
     overview:
         'Summary of server health, CPU/RAM/disk gauges, host/network info, SSH & Fail2ban IP overview, and systemd services.',
@@ -230,6 +241,8 @@ export default function ServerShow({
     const latestAny = recentProbes[0] ?? null;
     const latestS3Probe = recentProbes.find((p) => typeof p.metrics?.bucket === 'string') ?? null;
     const s3Cfg = defaultS3Config(server.s3_config);
+    const isPublicS3Sentinel = isPublicBackupSentinel(server.tags, s3Cfg.prefix);
+    const displayS3Prefix = formatS3Prefix(s3Cfg.prefix, isPublicS3Sentinel);
     const load = latestSshProbe?.metrics.load_avg;
     const mem = latestSshProbe?.metrics.memory;
     const memUsedMb = mem ? Math.max(0, mem.total_mb - mem.available_mb) : null;
@@ -651,7 +664,7 @@ export default function ServerShow({
                                         <div>
                                             <dt className="text-slate-500 dark:text-slate-400">Prefix</dt>
                                             <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
-                                                {s3Cfg.prefix || '(root)'}
+                                                {displayS3Prefix}
                                             </dd>
                                         </div>
                                         <div>
@@ -675,7 +688,9 @@ export default function ServerShow({
                                                     : 'not configured'}
                                             </dd>
                                         </div>
-                                        {latestS3Probe && typeof latestS3Probe.metrics.latest_key === 'string' && (
+                                        {!isPublicS3Sentinel &&
+                                            latestS3Probe &&
+                                            typeof latestS3Probe.metrics.latest_key === 'string' && (
                                             <>
                                                 <div className="col-span-2 sm:col-span-3 border-t border-slate-100 pt-3 dark:border-slate-800">
                                                     <dt className="text-slate-500 dark:text-slate-400">
