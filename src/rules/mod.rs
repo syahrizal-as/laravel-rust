@@ -441,3 +441,67 @@ fn evaluate_ssh(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec
 
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_s3_rules_and_resource_keys() {
+        let stale = evaluate_probe_result(
+            "s3",
+            "critical",
+            Some("S3_OBJECT_STALE"),
+            &json!({ "bucket": "serverekauto", "prefix": "ciputat/db/" }),
+        );
+        assert_eq!(stale.len(), 9);
+        let stale_rule = stale.iter().find(|r| r.rule_code == "S3_OBJECT_STALE").unwrap();
+        assert!(stale_rule.violated);
+        assert!(!stale_rule.recovered);
+        assert_eq!(stale_rule.resource_key, "s3:serverekauto:ciputat/db/");
+
+        let ok = evaluate_probe_result("s3", "success", None, &json!({ "bucket": "kencana", "prefix": "" }));
+        assert!(ok.iter().all(|r| !r.violated && r.recovered));
+        assert_eq!(ok[0].resource_key, "s3:kencana");
+
+        let collector_err = evaluate_probe_result("s3", "collector_error", Some("S3_SECRET_PERMISSIONS"), &json!({}));
+        assert!(collector_err.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_s3_rules_and_resource_keys() {
+        let stale = evaluate_probe_result(
+            "s3",
+            "critical",
+            Some("S3_OBJECT_STALE"),
+            &json!({ "bucket": "serverekauto", "prefix": "ciputat/db/" }),
+        );
+        assert_eq!(stale.len(), 9);
+        let stale_rule = stale.iter().find(|r| r.rule_code == "S3_OBJECT_STALE").unwrap();
+        assert!(stale_rule.violated);
+        assert!(!stale_rule.recovered);
+        assert_eq!(stale_rule.resource_key, "s3:serverekauto:ciputat/db/");
+
+        let ok = evaluate_probe_result(
+            "s3",
+            "success",
+            None,
+            &json!({ "bucket": "kencana", "prefix": "" }),
+        );
+        assert!(ok.iter().all(|r| !r.violated && r.recovered));
+        assert_eq!(ok[0].resource_key, "s3:kencana");
+
+        let collector_err = evaluate_probe_result(
+            "s3",
+            "collector_error",
+            Some("S3_SECRET_PERMISSIONS"),
+            &json!({}),
+        );
+        assert!(collector_err.is_empty());
+    }
+}

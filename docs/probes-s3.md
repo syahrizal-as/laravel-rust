@@ -54,3 +54,5 @@ Root direktori yang diizinkan:
    - Hanya HTTPS secara default (`S3_ALLOW_INSECURE=true` hanya untuk MinIO privat).
    - IP metadata/loopback selalu ditolak; IP privat RFC1918 hanya diizinkan jika `S3_ALLOW_PRIVATE_ENDPOINTS=true`.
 3. **IAM Minimum**: `s3:ListBucket` dan `s3:GetBucketLocation`. Jika `HeadBucket` berhasil tetapi `s3:ListBucket` ditolak (`403`), probe berstatus `warning` (`S3_LIST_DENIED`) dengan `freshness_verified = false`.
+4. **Channel Alert**: Alert `S3_*` bersifat **dashboard-only** (`/alerts` dan halaman server) dan tidak mengirim notifikasi Telegram baik saat alert baru maupun recovery.
+
