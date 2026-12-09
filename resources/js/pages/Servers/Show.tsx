@@ -127,6 +127,14 @@ function formatS3Prefix(prefix: string, isPublicSentinel: boolean): string {
     return prefix || '(root)';
 }
 
+function formatPublicBytes(bytes: number): string {
+    if (bytes >= 1_000_000_000_000) return `${(bytes / 1_000_000_000_000).toFixed(2)} TB`;
+    if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+    if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+    if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(1)} KB`;
+    return `${bytes} B`;
+}
+
 const TAB_DESCRIPTIONS: Record<TabKey, string> = {
     overview:
         'Summary of server health, CPU/RAM/disk gauges, host/network info, SSH & Fail2ban IP overview, and systemd services.',
@@ -688,6 +696,30 @@ export default function ServerShow({
                                                     : 'not configured'}
                                             </dd>
                                         </div>
+                                        {isPublicS3Sentinel && (
+                                            <>
+                                                <div>
+                                                    <dt className="text-slate-500 dark:text-slate-400">
+                                                        Ukuran Public
+                                                    </dt>
+                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                        {typeof latestS3Probe?.metrics.total_size_bytes === 'number'
+                                                            ? formatPublicBytes(latestS3Probe.metrics.total_size_bytes)
+                                                            : 'Tidak tersedia'}
+                                                    </dd>
+                                                </div>
+                                                <div>
+                                                    <dt className="text-slate-500 dark:text-slate-400">
+                                                        Jumlah Object
+                                                    </dt>
+                                                    <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                                                        {typeof latestS3Probe?.metrics.object_count === 'number'
+                                                            ? latestS3Probe.metrics.object_count.toLocaleString('en-US')
+                                                            : 'Tidak tersedia'}
+                                                    </dd>
+                                                </div>
+                                            </>
+                                        )}
                                         {!isPublicS3Sentinel &&
                                             latestS3Probe &&
                                             typeof latestS3Probe.metrics.latest_key === 'string' && (

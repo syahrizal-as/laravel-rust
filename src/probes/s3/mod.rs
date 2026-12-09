@@ -7,16 +7,17 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use laravel::http::client::{self, reqwest::redirect::Policy};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::models::{Server, ServerCheck};
 use crate::probes::ProbeOutcome;
+use crate::sanitization::sanitize_evidence_json;
 
 use self::credentials::S3Credentials;
-use self::sigv4::{canonical_query, sign_request};
+use self::sigv4::{canonical_query, canonical_uri, sign_request};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct S3Config {
@@ -414,11 +415,92 @@ pub async fn run(server: &Server, _server_check: &ServerCheck, timeout_seconds: 
         Err(outcome) => return outcome,
     };
 
-    execute_probe(&hostname, &cfg, &creds, timeout_seconds, allow_insecure).await
+    let is_public_sentinel = is_public_sentinel_server(&server.tags, &cfg.prefix);
+
+    execute_probe_with_options(
+        &hostname,
+        &cfg,
+        &creds,
+        timeout_seconds,
+        allow_insecure,
+        is_public_sentinel,
+    )
+    .await
 }
 
 const MAX_LIST_PAGES: usize = 10;
 const MAX_TOTAL_OBJECTS: usize = 1000;
+const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicManifestMetadata {
+    pub object_count: Option<u64>,
+    pub total_size_bytes: Option<u64>,
+    pub generated_at: Option<String>,
+    pub size_verified: Option<bool>,
+}
+
+pub fn is_public_sentinel_server(tags: &Value, prefix: &str) -> bool {
+    let has_public_tag = tags
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|t| t.as_str() == Some("public")));
+    has_public_tag && prefix.ends_with("/.backup_manifest.json")
+}
+
+pub fn parse_public_manifest(body: &str) -> Result<PublicManifestMetadata, String> {
+    if body.len() > MAX_MANIFEST_BYTES {
+        return Err(format!("Manifest public melebihi batas {} byte.", MAX_MANIFEST_BYTES));
+    }
+
+    let val: Value = serde_json::from_str(body).map_err(|err| format!("Manifest JSON tidak valid: {err}"))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| "Manifest JSON harus berupa object.".to_owned())?;
+
+    let object_count = match obj.get("object_count") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "Field object_count pada manifest harus integer >= 0.".to_owned())?,
+        ),
+    };
+
+    let total_size_bytes = match obj.get("total_size_bytes") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "Field total_size_bytes pada manifest harus integer >= 0.".to_owned())?,
+        ),
+    };
+
+    let generated_at = match obj.get("generated_at") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Field generated_at pada manifest harus string RFC3339.".to_owned())?;
+            DateTime::parse_from_rfc3339(s).map_err(|err| format!("Field generated_at bukan RFC3339 valid: {err}"))?;
+            Some(s.to_owned())
+        }
+    };
+
+    let size_verified = match obj.get("size_verified") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| "Field size_verified pada manifest harus boolean.".to_owned())?,
+        ),
+    };
+
+    Ok(PublicManifestMetadata {
+        object_count,
+        total_size_bytes,
+        generated_at,
+        size_verified,
+    })
+}
 
 pub async fn execute_probe(
     hostname: &str,
@@ -426,6 +508,17 @@ pub async fn execute_probe(
     creds: &S3Credentials,
     timeout_seconds: u64,
     use_http: bool,
+) -> ProbeOutcome {
+    execute_probe_with_options(hostname, cfg, creds, timeout_seconds, use_http, false).await
+}
+
+pub async fn execute_probe_with_options(
+    hostname: &str,
+    cfg: &S3Config,
+    creds: &S3Credentials,
+    timeout_seconds: u64,
+    use_http: bool,
+    is_public_sentinel: bool,
 ) -> ProbeOutcome {
     let started = Instant::now();
     let timeout = Duration::from_secs(timeout_seconds.max(1));
@@ -643,7 +736,17 @@ pub async fn execute_probe(
         objects: combined_objects,
     };
 
-    classify::evaluate_parsed_list(
+    let manifest_key = if is_public_sentinel && !merged.is_truncated {
+        merged
+            .objects
+            .iter()
+            .max_by_key(|o| o.last_modified)
+            .map(|o| o.key.clone())
+    } else {
+        None
+    };
+
+    let mut outcome = classify::evaluate_parsed_list(
         metrics,
         &targets.base_endpoint,
         &cfg.bucket,
@@ -653,7 +756,122 @@ pub async fn execute_probe(
         cfg.max_object_age_seconds,
         cfg.min_object_count,
         Utc::now(),
+    );
+
+    if is_public_sentinel && let Some(key) = manifest_key {
+        enrich_public_manifest_outcome(&mut outcome, &targets, cfg, creds, &key, timeout, started).await;
+    }
+
+    outcome
+}
+
+async fn enrich_public_manifest_outcome(
+    outcome: &mut ProbeOutcome,
+    targets: &S3RequestTargets,
+    cfg: &S3Config,
+    creds: &S3Credentials,
+    manifest_key: &str,
+    timeout: Duration,
+    started: Instant,
+) {
+    if let Some(obj) = outcome.metrics.as_object_mut() {
+        obj.remove("latest_key");
+        obj.remove("latest_size_bytes");
+        obj.remove("object_count");
+        obj.remove("total_size_bytes");
+        obj.insert("manifest_key".to_owned(), json!(manifest_key));
+    }
+
+    let clean_key = manifest_key.trim_start_matches('/');
+    let raw_path = if cfg.addressing_style == "virtual" {
+        format!("/{clean_key}")
+    } else {
+        format!("/{}/{clean_key}", cfg.bucket)
+    };
+    let object_url = format!("{}{}", targets.base_endpoint, canonical_uri(&raw_path));
+
+    let resp = match send_signed_request(
+        "GET",
+        &object_url,
+        &targets.host_header,
+        &raw_path,
+        &[],
+        &cfg.region,
+        creds,
+        timeout,
     )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            let err_msg = err.to_string();
+            mark_manifest_invalid(outcome, manifest_key, &err_msg, started);
+            return;
+        }
+    };
+
+    let status = resp.status().as_u16();
+    if status != 200 {
+        mark_manifest_invalid(
+            outcome,
+            manifest_key,
+            &format!("GET manifest returned HTTP {status}"),
+            started,
+        );
+        return;
+    }
+
+    let raw_bytes = resp.bytes();
+    if raw_bytes.len() > MAX_MANIFEST_BYTES {
+        mark_manifest_invalid(
+            outcome,
+            manifest_key,
+            &format!("Manifest body exceeded {} bytes", MAX_MANIFEST_BYTES),
+            started,
+        );
+        return;
+    }
+
+    let body = String::from_utf8_lossy(raw_bytes);
+    match parse_public_manifest(&body) {
+        Ok(meta) => {
+            if let Some(obj) = outcome.metrics.as_object_mut() {
+                if let Some(gen_at) = meta.generated_at {
+                    obj.insert("manifest_generated_at".to_owned(), json!(gen_at));
+                }
+                if meta.size_verified != Some(false) {
+                    if let Some(count) = meta.object_count {
+                        obj.insert("object_count".to_owned(), json!(count));
+                    }
+                    if let Some(bytes) = meta.total_size_bytes {
+                        obj.insert("total_size_bytes".to_owned(), json!(bytes));
+                    }
+                }
+            }
+            outcome.duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            if let Some(obj) = outcome.metrics.as_object_mut() {
+                obj.insert("latency_ms".to_owned(), json!(outcome.duration_ms));
+            }
+        }
+        Err(err) => {
+            mark_manifest_invalid(outcome, manifest_key, &err, started);
+        }
+    }
+}
+
+fn mark_manifest_invalid(outcome: &mut ProbeOutcome, manifest_key: &str, err: &str, started: Instant) {
+    outcome.duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+    if let Some(obj) = outcome.metrics.as_object_mut() {
+        obj.insert("latency_ms".to_owned(), json!(outcome.duration_ms));
+    }
+    if outcome.status != "critical" && outcome.status != "unreachable" {
+        outcome.status = "warning".to_owned();
+        outcome.reason_code = Some("S3_MANIFEST_INVALID".to_owned());
+        outcome.evidence = sanitize_evidence_json(json!({
+            "manifest_key": manifest_key,
+            "message": err,
+        }));
+    }
 }
 
 #[cfg(test)]
@@ -712,5 +930,49 @@ mod tests {
         assert!(validate_endpoint_hostname("10.0.0.5", false).is_err());
         assert!(validate_endpoint_hostname("10.0.0.5", true).is_ok());
         assert!(validate_endpoint_hostname("is3.cloudhost.id", false).is_ok());
+    }
+
+    #[test]
+    fn detects_public_sentinel_and_parses_manifest_with_size() {
+        assert!(is_public_sentinel_server(
+            &json!(["public", "s3"]),
+            "serpong/public/.backup_manifest.json"
+        ));
+        assert!(!is_public_sentinel_server(&json!(["db"]), "serpong/db/"));
+        assert!(!is_public_sentinel_server(&json!(["public"]), "serpong/public/"));
+
+        let fixture = r#"{
+            "site": "serpong",
+            "generated_at": "2026-12-09T13:33:31Z",
+            "public_prefix": "serpong/public/",
+            "producer": "ekauto-s3-backup.sh",
+            "object_count": 121374,
+            "total_size_bytes": 18187769142,
+            "size_verified": true
+        }"#;
+        let parsed = parse_public_manifest(fixture).expect("should parse new manifest");
+        assert_eq!(parsed.object_count, Some(121_374));
+        assert_eq!(parsed.total_size_bytes, Some(18_187_769_142));
+        assert_eq!(parsed.generated_at.as_deref(), Some("2026-12-09T13:33:31Z"));
+        assert_eq!(parsed.size_verified, Some(true));
+    }
+
+    #[test]
+    fn parses_legacy_manifest_and_rejects_invalid_or_oversized() {
+        let legacy = r#"{
+            "site": "ciputat",
+            "generated_at": "2026-12-09T12:00:00Z",
+            "public_prefix": "ciputat/public/"
+        }"#;
+        let parsed = parse_public_manifest(legacy).expect("legacy manifest should succeed");
+        assert_eq!(parsed.object_count, None);
+        assert_eq!(parsed.total_size_bytes, None);
+        assert_eq!(parsed.size_verified, None);
+
+        assert!(parse_public_manifest("{broken json").is_err());
+        assert!(parse_public_manifest(r#"{"object_count": -1}"#).is_err());
+
+        let oversized = "x".repeat(MAX_MANIFEST_BYTES + 1);
+        assert!(parse_public_manifest(&oversized).is_err());
     }
 }
