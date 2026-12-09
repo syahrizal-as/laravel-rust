@@ -24,6 +24,17 @@ export interface NavMenuItem {
     is_active: boolean;
 }
 
+export interface S3Config {
+    region: string;
+    bucket: string;
+    prefix: string;
+    addressing_style: 'path' | 'virtual';
+    port: number;
+    max_object_age_seconds: number;
+    min_object_count: number;
+    list_limit: number;
+}
+
 export interface ServerItem {
     id: number;
     label: string;
@@ -36,6 +47,7 @@ export interface ServerItem {
     public_domains: string[];
     collector_type: string;
     secret_reference: string | null;
+    s3_config?: Partial<S3Config>;
     tags: string[];
     created_at: string;
     updated_at: string;

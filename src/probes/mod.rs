@@ -1,5 +1,6 @@
 pub mod cloudflare;
 pub mod http;
+pub mod s3;
 pub mod security_scanner;
 pub mod ssh;
 pub mod tcp;

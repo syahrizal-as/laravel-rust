@@ -133,11 +133,25 @@ async fn execute_probe(
             probes::http::run(&url, timeout_secs).await
         }
         "tls" => {
-            let (host, port) = endpoint
-                .map(|ep| (ep.host, ep.port as u16))
-                .unwrap_or_else(|| (server.hostname.clone(), 443));
+            let (host, port) = if server.collector_type == "s3" {
+                let cfg = match probes::s3::parse_s3_config(&server.s3_config) {
+                    Ok(cfg) => cfg,
+                    Err(outcome) => return outcome,
+                };
+                let host = if cfg.addressing_style == "virtual" {
+                    format!("{}.{}", cfg.bucket, server.hostname)
+                } else {
+                    server.hostname.clone()
+                };
+                (host, cfg.port)
+            } else {
+                endpoint
+                    .map(|ep| (ep.host, ep.port as u16))
+                    .unwrap_or_else(|| (server.hostname.clone(), 443))
+            };
             probes::tls::run(&host, port, timeout_secs).await
         }
+        "s3" => probes::s3::run(server, server_check, timeout_secs).await,
         "tcp" => {
             let port = server_check
                 .config

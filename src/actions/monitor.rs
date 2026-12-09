@@ -10,6 +10,7 @@ const DEFAULT_CHECKS: &[(&str, &str, i32, i32)] = &[
     ("tls_validity", "tls", 300, 10),
     ("tcp_reachability", "tcp", 300, 10),
     ("ssh_host_snapshot", "ssh", 300, 15),
+    ("s3_bucket", "s3", 300, 15),
 ];
 
 pub async fn seed_check_definitions() -> laravel::Result<()> {

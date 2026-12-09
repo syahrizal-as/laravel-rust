@@ -42,6 +42,19 @@ const MVP_POLICIES: &[(&str, &str, &str)] = &[
         "critical",
         "Application exception spike on domain",
     ),
+    ("S3_DOWN", "critical", "S3 endpoint or bucket unreachable"),
+    ("S3_AUTH_FAILED", "critical", "S3 authentication failed"),
+    ("S3_BUCKET_MISSING", "critical", "S3 bucket not found"),
+    ("S3_OBJECT_STALE", "critical", "S3 backup object is stale"),
+    ("S3_EMPTY", "critical", "S3 prefix has no objects"),
+    ("S3_TLS_ERROR", "critical", "S3 endpoint TLS invalid"),
+    ("S3_SLOW", "warning", "S3 endpoint latency high"),
+    (
+        "S3_FRESHNESS_UNVERIFIED",
+        "warning",
+        "S3 freshness could not be verified",
+    ),
+    ("S3_WRONG_REGION", "warning", "S3 region mismatch"),
 ];
 
 pub async fn seed_rule_policies() -> laravel::Result<()> {
@@ -85,8 +98,97 @@ pub fn evaluate_probe_result(
         "http" => evaluate_http(status, reason_code, metrics),
         "tls" => evaluate_tls(status, reason_code),
         "ssh" => evaluate_ssh(status, reason_code, metrics),
+        "s3" => evaluate_s3(status, reason_code, metrics),
         _ => Vec::new(),
     }
+}
+
+fn evaluate_s3(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec<RuleEvaluation> {
+    if status == "collector_error" {
+        return Vec::new();
+    }
+
+    let bucket = metrics
+        .get("bucket")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let prefix = metrics
+        .get("prefix")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+
+    let resource_key = if prefix.is_empty() {
+        format!("s3:{bucket}")
+    } else {
+        format!("s3:{bucket}:{prefix}")
+    };
+
+    let reason = reason_code.unwrap_or(status);
+    let recovered = status == "success";
+
+    let rules: &[(&str, &str, &str, bool)] = &[
+        (
+            "S3_DOWN",
+            "critical",
+            "S3 endpoint or bucket unreachable",
+            status == "unreachable" || matches!(reason, "S3_TIMEOUT" | "S3_CONNECTION_ERROR" | "S3_ENDPOINT_5XX"),
+        ),
+        (
+            "S3_AUTH_FAILED",
+            "critical",
+            "S3 authentication failed",
+            matches!(reason, "S3_AUTH_FAILED" | "S3_ACCESS_DENIED"),
+        ),
+        (
+            "S3_BUCKET_MISSING",
+            "critical",
+            "S3 bucket not found",
+            reason == "S3_BUCKET_NOT_FOUND",
+        ),
+        (
+            "S3_OBJECT_STALE",
+            "critical",
+            "S3 backup object is stale",
+            reason == "S3_OBJECT_STALE",
+        ),
+        ("S3_EMPTY", "critical", "S3 prefix has no objects", reason == "S3_EMPTY"),
+        (
+            "S3_TLS_ERROR",
+            "critical",
+            "S3 endpoint TLS invalid",
+            reason == "S3_TLS_ERROR",
+        ),
+        ("S3_SLOW", "warning", "S3 endpoint latency high", reason == "S3_SLOW"),
+        (
+            "S3_FRESHNESS_UNVERIFIED",
+            "warning",
+            "S3 freshness could not be verified",
+            matches!(reason, "S3_LIST_DENIED" | "S3_RESPONSE_INVALID"),
+        ),
+        (
+            "S3_WRONG_REGION",
+            "warning",
+            "S3 region mismatch",
+            reason == "S3_WRONG_REGION",
+        ),
+    ];
+
+    rules
+        .iter()
+        .map(|(code, severity, title, violated)| RuleEvaluation {
+            rule_code: (*code).to_owned(),
+            severity: (*severity).to_owned(),
+            title: (*title).to_owned(),
+            resource_key: resource_key.clone(),
+            reason_code: reason.to_owned(),
+            violated: *violated,
+            recovered,
+            evidence: metrics.clone(),
+        })
+        .collect()
 }
 
 fn evaluate_http(status: &str, reason_code: Option<&str>, metrics: &Value) -> Vec<RuleEvaluation> {

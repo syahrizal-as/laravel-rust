@@ -25,6 +25,8 @@ pub struct Server {
     pub collector_type: String,
     pub secret_reference: Option<String>,
     #[default]
+    pub s3_config: Value,
+    #[default]
     pub tags: Value,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

@@ -1,8 +1,9 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
+import { defaultS3Config, S3ConfigFields } from '../../components/S3ConfigFields';
 import TablePagination, { usePagination } from '../../components/TablePagination';
 import AppLayout from '../../layouts/AppLayout';
-import type { ServerItem } from '../../types';
+import type { S3Config, ServerItem } from '../../types';
 
 interface ServersIndexProps {
     servers: ServerItem[];
@@ -26,7 +27,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
     const [lifecycle, setLifecycle] = useState(filters.lifecycle ?? '');
     const pagination = usePagination(servers, 15);
 
-    const { data, setData, post, processing, errors, reset } = useForm({
+    const { data, setData, post, processing, errors, reset, transform } = useForm({
         label: '',
         hostname: '',
         provider: 'sumopod',
@@ -36,6 +37,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
         owner_team: '',
         collector_type: 'ssh',
         secret_reference: '',
+        s3_config: defaultS3Config() as S3Config,
         public_domains: [] as string[],
         tags: ['pilot'],
     });
@@ -47,6 +49,10 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
 
     const submitCreate = (e: FormEvent) => {
         e.preventDefault();
+        transform((formData) => ({
+            ...formData,
+            s3_config: formData.collector_type === 's3' ? formData.s3_config : undefined,
+        }));
         post('/servers', {
             onSuccess: () => {
                 reset();
@@ -171,6 +177,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                             >
                                 <option value="ssh">ssh (read-only allowlist)</option>
                                 <option value="http_only">http_only</option>
+                                <option value="s3">s3 (object storage)</option>
                             </select>
                         </div>
 
@@ -182,13 +189,25 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                                 type="text"
                                 value={data.secret_reference}
                                 onChange={(e) => setData('secret_reference', e.target.value)}
-                                placeholder="file:///run/secrets/sentinel-key"
+                                placeholder={
+                                    data.collector_type === 's3'
+                                        ? 'file:///etc/jagaserver/secrets/idcloud-serverekauto.json'
+                                        : 'file:///run/secrets/sentinel-key'
+                                }
                                 className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
                             />
                             {errors.secret_reference && (
                                 <p className="mt-1 text-xs text-rose-400">{errors.secret_reference}</p>
                             )}
                         </div>
+
+                        {data.collector_type === 's3' && (
+                            <S3ConfigFields
+                                value={data.s3_config}
+                                onChange={(next) => setData('s3_config', next)}
+                                error={(errors as Record<string, string | undefined>).s3_config}
+                            />
+                        )}
 
                         <div className="md:col-span-3 flex justify-end">
                             <button

@@ -1,9 +1,10 @@
 use laravel::auth::Authenticated;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::{dispatch_monitoring_run, seed_check_definitions};
 use crate::models::{AuditLog, CheckDefinition, ProbeResult, Server, ServerCheck, ServerPolicy, User};
+use crate::probes::s3::credentials as s3_credentials;
 use crate::probes::ssh::resolve_secret_key_path;
 
 pub async fn store(
@@ -31,6 +32,23 @@ pub async fn store(
                 "Probe #{}: {} ({}) — update Secret Reference in Configuration tab (use file:///...).",
                 run.id,
                 outcome.reason_code.as_deref().unwrap_or("COLLECTOR_ERROR"),
+                msg
+            ),
+        );
+    } else if server.collector_type == "s3"
+        && let Err(outcome) = s3_credentials::load(server.secret_reference.as_deref())
+    {
+        let msg = outcome
+            .evidence
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Invalid S3 secret_reference");
+        session.flash(
+            "status",
+            format!(
+                "Probe #{}: {} ({}) — update Secret Reference in Configuration tab (use file:///...).",
+                run.id,
+                outcome.reason_code.as_deref().unwrap_or("S3_COLLECTOR_ERROR"),
                 msg
             ),
         );
@@ -90,10 +108,10 @@ pub async fn ensure_default_checks_for_server(server: &Server) -> laravel::Resul
         return Ok(());
     }
 
-    let codes: &[&str] = if server.collector_type == "ssh" {
-        &["ssh_host_snapshot", "tcp_reachability"]
-    } else {
-        &["http_status", "tls_validity"]
+    let codes: &[&str] = match server.collector_type.as_str() {
+        "ssh" => &["ssh_host_snapshot", "tcp_reachability"],
+        "s3" => &["s3_bucket", "tls_validity"],
+        _ => &["http_status", "tls_validity"],
     };
 
     for code in codes {
@@ -111,6 +129,61 @@ pub async fn ensure_default_checks_for_server(server: &Server) -> laravel::Resul
                 config: serde_json::json!({}),
             })
             .await?;
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn sync_default_checks_for_collector(server: &Server) -> laravel::Result<()> {
+    seed_check_definitions().await?;
+
+    let defs = CheckDefinition::query().get().await?;
+    let def_id_by_code = |code: &str| -> Option<i64> { defs.iter().find(|d| d.code == code).map(|d| d.id) };
+
+    let existing = ServerCheck::query()
+        .filter(ServerCheck::server_id.eq(server.id))
+        .get()
+        .await?;
+
+    let desired_codes: &[&str] = match server.collector_type.as_str() {
+        "ssh" => &["ssh_host_snapshot", "tcp_reachability"],
+        "s3" => &["s3_bucket", "tls_validity"],
+        _ => &["http_status", "tls_validity"],
+    };
+
+    for code in desired_codes {
+        if let Some(def_id) = def_id_by_code(code) {
+            if let Some(chk) = existing.iter().find(|c| c.check_definition_id == def_id) {
+                if !chk.enabled {
+                    let mut chk = chk.clone();
+                    update!(chk { enabled: true }).await?;
+                }
+            } else if let Some(def) = defs.iter().find(|d| d.id == def_id) {
+                create!(ServerCheck {
+                    server_id: server.id,
+                    check_definition_id: def.id,
+                    enabled: true,
+                    interval_seconds: def.default_interval_seconds,
+                    timeout_seconds: def.default_timeout_seconds,
+                    config: serde_json::json!({}),
+                })
+                .await?;
+            }
+        }
+    }
+
+    // Only disable known auto-created default checks that conflict with the new collector type.
+    let disable_codes: &[&str] = match server.collector_type.as_str() {
+        "s3" => &["http_status"],
+        _ => &["s3_bucket"],
+    };
+    for code in disable_codes {
+        if let Some(def_id) = def_id_by_code(code) {
+            for chk in existing.iter().filter(|c| c.check_definition_id == def_id && c.enabled) {
+                let mut chk = chk.clone();
+                update!(chk { enabled: false }).await?;
+            }
         }
     }
 
