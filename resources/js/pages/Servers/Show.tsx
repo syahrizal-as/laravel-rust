@@ -247,10 +247,12 @@ export default function ServerShow({
     };
 
     const latestAny = recentProbes[0] ?? null;
+    const isS3Server = server.collector_type === 's3';
     const latestS3Probe = recentProbes.find((p) => typeof p.metrics?.bucket === 'string') ?? null;
     const s3Cfg = defaultS3Config(server.s3_config);
     const isPublicS3Sentinel = isPublicBackupSentinel(server.tags, s3Cfg.prefix);
     const displayS3Prefix = formatS3Prefix(s3Cfg.prefix, isPublicS3Sentinel);
+    const hasPublicManifestMetrics = typeof latestS3Probe?.metrics.manifest_key === 'string';
     const load = latestSshProbe?.metrics.load_avg;
     const mem = latestSshProbe?.metrics.memory;
     const memUsedMb = mem ? Math.max(0, mem.total_mb - mem.available_mb) : null;
@@ -463,7 +465,7 @@ export default function ServerShow({
 
                 {tab === 'overview' && (
                     <div className="space-y-6">
-                        <div className="grid gap-4 md:grid-cols-4">
+                        <div className={isS3Server ? 'grid gap-4' : 'grid gap-4 md:grid-cols-4'}>
                             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
                                 <div className="text-xs text-slate-500 dark:text-slate-400">Last Probe Status</div>
                                 <div className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-white">
@@ -481,62 +483,68 @@ export default function ServerShow({
                                 )}
                             </div>
 
-                            <GaugeRing
-                                label="CPU Load (1m)"
-                                percent={cpuLoadPct}
-                                centerText={load ? load.one.toFixed(2) : 'N/A'}
-                                detail={
-                                    load
-                                        ? `5m: ${load.five} · 15m: ${load.fifteen} · Up: ${formatUptime(latestSshProbe?.metrics.uptime_seconds)}`
-                                        : 'N/A'
-                                }
-                            />
+                            {!isS3Server && (
+                                <>
+                                    <GaugeRing
+                                        label="CPU Load (1m)"
+                                        percent={cpuLoadPct}
+                                        centerText={load ? load.one.toFixed(2) : 'N/A'}
+                                        detail={
+                                            load
+                                                ? `5m: ${load.five} · 15m: ${load.fifteen} · Up: ${formatUptime(latestSshProbe?.metrics.uptime_seconds)}`
+                                                : 'N/A'
+                                        }
+                                    />
 
-                            <GaugeRing
-                                label="Memory Used"
-                                percent={memUsedPct}
-                                detail={mem ? `${memUsedMb} / ${mem.total_mb} MB` : 'N/A'}
-                            />
+                                    <GaugeRing
+                                        label="Memory Used"
+                                        percent={memUsedPct}
+                                        detail={mem ? `${memUsedMb} / ${mem.total_mb} MB` : 'N/A'}
+                                    />
 
-                            <GaugeRing
-                                label="Root Disk (/)"
-                                percent={rootDisk ? rootDisk.usage_percent : null}
-                                detail={rootDisk ? `Inodes: ${rootDisk.inode_percent}%` : 'N/A'}
-                            />
+                                    <GaugeRing
+                                        label="Root Disk (/)"
+                                        percent={rootDisk ? rootDisk.usage_percent : null}
+                                        detail={rootDisk ? `Inodes: ${rootDisk.inode_percent}%` : 'N/A'}
+                                    />
+                                </>
+                            )}
                         </div>
 
-                        <div className="grid gap-6 lg:grid-cols-2">
-                            <AreaTrendChart
-                                title="CPU Load (1m) Trend"
-                                subtitle="Collected by SSH read-only probe"
-                                values={cpuSeries}
-                                labels={cpuLabels}
-                                color="emerald"
-                            />
-                            <AreaTrendChart
-                                title="Memory Usage (%) Trend"
-                                subtitle="Used RAM percentage over recent checks"
-                                values={ramSeries}
-                                labels={ramLabels}
-                                unit="%"
-                                color="sky"
-                                maxScale={100}
-                            />
-                            <AreaTrendChart
-                                title="Failed SSH Attempts Trend"
-                                subtitle="Recent failed SSH attempts per probe snapshot"
-                                values={failedAttemptsSeries}
-                                labels={failedAttemptsLabels}
-                                color="amber"
-                            />
-                            <AreaTrendChart
-                                title="Fail2ban Active Bans Trend"
-                                subtitle="Currently banned IPs per probe snapshot"
-                                values={bannedIpsSeries}
-                                labels={bannedIpsLabels}
-                                color="rose"
-                            />
-                        </div>
+                        {!isS3Server && (
+                            <div className="grid gap-6 lg:grid-cols-2">
+                                <AreaTrendChart
+                                    title="CPU Load (1m) Trend"
+                                    subtitle="Collected by SSH read-only probe"
+                                    values={cpuSeries}
+                                    labels={cpuLabels}
+                                    color="emerald"
+                                />
+                                <AreaTrendChart
+                                    title="Memory Usage (%) Trend"
+                                    subtitle="Used RAM percentage over recent checks"
+                                    values={ramSeries}
+                                    labels={ramLabels}
+                                    unit="%"
+                                    color="sky"
+                                    maxScale={100}
+                                />
+                                <AreaTrendChart
+                                    title="Failed SSH Attempts Trend"
+                                    subtitle="Recent failed SSH attempts per probe snapshot"
+                                    values={failedAttemptsSeries}
+                                    labels={failedAttemptsLabels}
+                                    color="amber"
+                                />
+                                <AreaTrendChart
+                                    title="Fail2ban Active Bans Trend"
+                                    subtitle="Currently banned IPs per probe snapshot"
+                                    values={bannedIpsSeries}
+                                    labels={bannedIpsLabels}
+                                    color="rose"
+                                />
+                            </div>
+                        )}
 
                         <div className="grid gap-6 lg:grid-cols-2">
                             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
@@ -703,7 +711,8 @@ export default function ServerShow({
                                                         Ukuran Public
                                                     </dt>
                                                     <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
-                                                        {typeof latestS3Probe?.metrics.total_size_bytes === 'number'
+                                                        {hasPublicManifestMetrics &&
+                                                        typeof latestS3Probe?.metrics.total_size_bytes === 'number'
                                                             ? formatPublicBytes(latestS3Probe.metrics.total_size_bytes)
                                                             : 'Tidak tersedia'}
                                                     </dd>
@@ -713,7 +722,8 @@ export default function ServerShow({
                                                         Jumlah Object
                                                     </dt>
                                                     <dd className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
-                                                        {typeof latestS3Probe?.metrics.object_count === 'number'
+                                                        {hasPublicManifestMetrics &&
+                                                        typeof latestS3Probe?.metrics.object_count === 'number'
                                                             ? latestS3Probe.metrics.object_count.toLocaleString('en-US')
                                                             : 'Tidak tersedia'}
                                                     </dd>
@@ -764,91 +774,93 @@ export default function ServerShow({
                                 </section>
                             )}
 
-                            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
-                                <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-                                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                                        SSH & Fail2ban IP Summary
-                                    </h2>
-                                    <button
-                                        type="button"
-                                        onClick={() => setTab('security')}
-                                        className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
-                                    >
-                                        Full Security Tab →
-                                    </button>
-                                </div>
-                                <div className="mt-4 space-y-3 text-xs">
-                                    <div>
-                                        <div className="text-slate-500 dark:text-slate-400">
-                                            Accepted SSH IPs ({sshAuth?.accepted_sources.length ?? 0})
-                                        </div>
-                                        <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
-                                            {sshAuth && sshAuth.accepted_sources.length > 0 ? (
-                                                sshAuth.accepted_sources.map((ip) => (
-                                                    <span
-                                                        key={ip}
-                                                        className="inline-flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300"
-                                                    >
-                                                        <span>{ip}</span>
-                                                        <IpGeoBadge geo={ipGeo[ip]} />
-                                                    </span>
-                                                ))
-                                            ) : (
-                                                <span className="text-slate-400">None recorded</span>
-                                            )}
-                                        </div>
+                            {!isS3Server && (
+                                <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
+                                    <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+                                        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                            SSH & Fail2ban IP Summary
+                                        </h2>
+                                        <button
+                                            type="button"
+                                            onClick={() => setTab('security')}
+                                            className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                                        >
+                                            Full Security Tab →
+                                        </button>
                                     </div>
-
-                                    <div>
-                                        <div className="text-slate-500 dark:text-slate-400">
-                                            Fail2ban Banned IPs ({fail2ban?.currently_banned ?? 0} active ·{' '}
-                                            {fail2ban?.total_banned_since_start ?? 0} total)
-                                        </div>
-                                        <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
-                                            {fail2ban?.banned_ips && fail2ban.banned_ips.length > 0 ? (
-                                                fail2ban.banned_ips.map((ip) => (
-                                                    <span
-                                                        key={ip}
-                                                        className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
-                                                    >
-                                                        <span>{ip}</span>
-                                                        <IpGeoBadge geo={ipGeo[ip]} />
-                                                    </span>
-                                                ))
-                                            ) : (
-                                                <span className="text-slate-400">None currently banned</span>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div>
-                                        <div className="text-slate-500 dark:text-slate-400">
-                                            Recent Failed SSH Attempts ({sshAuth?.failed_recent ?? 0})
-                                        </div>
-                                        <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
-                                            {sshAuth?.failed_sources && sshAuth.failed_sources.length > 0 ? (
-                                                sshAuth.failed_sources.map((src) => (
-                                                    <span
-                                                        key={src.ip}
-                                                        className="inline-flex items-center gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
-                                                    >
-                                                        <span>
-                                                            {src.ip} ({src.attempts}x)
+                                    <div className="mt-4 space-y-3 text-xs">
+                                        <div>
+                                            <div className="text-slate-500 dark:text-slate-400">
+                                                Accepted SSH IPs ({sshAuth?.accepted_sources.length ?? 0})
+                                            </div>
+                                            <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
+                                                {sshAuth && sshAuth.accepted_sources.length > 0 ? (
+                                                    sshAuth.accepted_sources.map((ip) => (
+                                                        <span
+                                                            key={ip}
+                                                            className="inline-flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+                                                        >
+                                                            <span>{ip}</span>
+                                                            <IpGeoBadge geo={ipGeo[ip]} />
                                                         </span>
-                                                        <IpGeoBadge geo={ipGeo[src.ip]} />
+                                                    ))
+                                                ) : (
+                                                    <span className="text-slate-400">None recorded</span>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <div>
+                                            <div className="text-slate-500 dark:text-slate-400">
+                                                Fail2ban Banned IPs ({fail2ban?.currently_banned ?? 0} active ·{' '}
+                                                {fail2ban?.total_banned_since_start ?? 0} total)
+                                            </div>
+                                            <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
+                                                {fail2ban?.banned_ips && fail2ban.banned_ips.length > 0 ? (
+                                                    fail2ban.banned_ips.map((ip) => (
+                                                        <span
+                                                            key={ip}
+                                                            className="inline-flex items-center gap-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-700 dark:text-rose-300"
+                                                        >
+                                                            <span>{ip}</span>
+                                                            <IpGeoBadge geo={ipGeo[ip]} />
+                                                        </span>
+                                                    ))
+                                                ) : (
+                                                    <span className="text-slate-400">None currently banned</span>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <div>
+                                            <div className="text-slate-500 dark:text-slate-400">
+                                                Recent Failed SSH Attempts ({sshAuth?.failed_recent ?? 0})
+                                            </div>
+                                            <div className="mt-1 flex flex-wrap gap-1.5 font-mono">
+                                                {sshAuth?.failed_sources && sshAuth.failed_sources.length > 0 ? (
+                                                    sshAuth.failed_sources.map((src) => (
+                                                        <span
+                                                            key={src.ip}
+                                                            className="inline-flex items-center gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
+                                                        >
+                                                            <span>
+                                                                {src.ip} ({src.attempts}x)
+                                                            </span>
+                                                            <IpGeoBadge geo={ipGeo[src.ip]} />
+                                                        </span>
+                                                    ))
+                                                ) : (
+                                                    <span className="text-slate-400">
+                                                        {sshAuth && sshAuth.failed_recent > 0
+                                                            ? 'Per-IP breakdown not in snapshot (update remote collector)'
+                                                            : 'None'}
                                                     </span>
-                                                ))
-                                            ) : (
-                                                <span className="text-slate-400">
-                                                    {sshAuth && sshAuth.failed_recent > 0
-                                                        ? 'Per-IP breakdown not in snapshot (update remote collector)'
-                                                        : 'None'}
-                                                </span>
-                                            )}
+                                                )}
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
-                            </section>
+                                </section>
+                            )}
                         </div>
 
                         {services.length > 0 && (

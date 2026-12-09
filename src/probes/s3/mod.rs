@@ -935,7 +935,11 @@ mod tests {
     #[test]
     fn detects_public_sentinel_and_parses_manifest_with_size() {
         assert!(is_public_sentinel_server(
-            &json!(["public", "s3"]),
+            &json!(["s3", "idcloud", "public", "serpong"]),
+            "serpong/public/.backup_manifest.json"
+        ));
+        assert!(!is_public_sentinel_server(
+            &json!(["s3", "idcloud", "db"]),
             "serpong/public/.backup_manifest.json"
         ));
         assert!(!is_public_sentinel_server(&json!(["db"]), "serpong/db/"));
