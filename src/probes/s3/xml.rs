@@ -13,6 +13,7 @@ pub struct S3ObjectSummary {
 pub struct S3ListResult {
     pub is_truncated: bool,
     pub key_count: Option<usize>,
+    pub next_continuation_token: Option<String>,
     pub objects: Vec<S3ObjectSummary>,
 }
 
@@ -35,6 +36,7 @@ pub fn parse_list_bucket_result(xml: &str) -> Result<S3ListResult, String> {
     let mut saw_root = false;
     let mut is_truncated = false;
     let mut key_count: Option<usize> = None;
+    let mut next_continuation_token: Option<String> = None;
     let mut objects = Vec::new();
 
     let mut in_contents = false;
@@ -114,6 +116,9 @@ pub fn parse_list_bucket_result(xml: &str) -> Result<S3ListResult, String> {
                     match tag {
                         "IsTruncated" => is_truncated = text.eq_ignore_ascii_case("true"),
                         "KeyCount" => key_count = text.parse::<usize>().ok(),
+                        "NextContinuationToken" if !text.is_empty() => {
+                            next_continuation_token = Some(text.to_owned());
+                        }
                         _ => {}
                     }
                 }
@@ -133,6 +138,7 @@ pub fn parse_list_bucket_result(xml: &str) -> Result<S3ListResult, String> {
     Ok(S3ListResult {
         is_truncated,
         key_count,
+        next_continuation_token,
         objects,
     })
 }
@@ -222,6 +228,7 @@ mod tests {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
         <s3:ListBucketResult xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/">
             <s3:IsTruncated>true</s3:IsTruncated>
+            <s3:NextContinuationToken>1ueG9GK30=</s3:NextContinuationToken>
             <s3:KeyCount>1</s3:KeyCount>
             <s3:Contents>
                 <s3:Key>ciputat/db/backup&amp;test&lt;1&gt;%20.sql.gz</s3:Key>
@@ -232,6 +239,7 @@ mod tests {
 
         let res = parse_list_bucket_result(xml).expect("should parse");
         assert!(res.is_truncated);
+        assert_eq!(res.next_continuation_token.as_deref(), Some("1ueG9GK30="));
         assert_eq!(res.objects.len(), 1);
         assert_eq!(res.objects[0].key, "ciputat/db/backup&test<1>%20.sql.gz");
         assert_eq!(res.objects[0].size_bytes, 32_400_000);

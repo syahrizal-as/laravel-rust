@@ -31,6 +31,7 @@ pub fn config_invalid_outcome(message: &str) -> ProbeOutcome {
 pub fn transport_error_outcome(
     endpoint: &str,
     bucket: &str,
+    prefix: &str,
     duration_ms: i32,
     is_timeout: bool,
     err_msg: &str,
@@ -54,20 +55,24 @@ pub fn transport_error_outcome(
         metrics: json!({
             "endpoint": endpoint,
             "bucket": bucket,
+            "prefix": prefix,
             "latency_ms": duration_ms,
             "bucket_reachable": false,
         }),
         evidence: sanitize_evidence_json(json!({
             "endpoint": endpoint,
             "bucket": bucket,
+            "prefix": prefix,
             "message": truncate_str(err_msg, 512),
         })),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn head_failure_outcome(
     endpoint: &str,
     bucket: &str,
+    prefix: &str,
     http_status: u16,
     duration_ms: i32,
     bucket_region: Option<&str>,
@@ -103,6 +108,7 @@ pub fn head_failure_outcome(
     let mut metrics = json!({
         "endpoint": endpoint,
         "bucket": bucket,
+        "prefix": prefix,
         "http_status": http_status,
         "latency_ms": duration_ms,
         "bucket_reachable": false,
@@ -316,7 +322,7 @@ pub fn evaluate_parsed_list(
     let total_size_bytes: u64 = parsed.objects.iter().map(|o| o.size_bytes).sum();
     let latest = parsed.objects.iter().max_by_key(|o| o.last_modified);
 
-    metrics["freshness_verified"] = json!(true);
+    metrics["freshness_verified"] = json!(!parsed.is_truncated);
     metrics["object_count"] = json!(object_count);
     metrics["truncated"] = json!(parsed.is_truncated);
     metrics["total_size_bytes"] = json!(total_size_bytes);
@@ -329,6 +335,23 @@ pub fn evaluate_parsed_list(
         metrics["latest_last_modified"] = json!(obj.last_modified.to_rfc3339());
         metrics["latest_age_seconds"] = json!(age);
         metrics["latest_size_bytes"] = json!(obj.size_bytes);
+    }
+
+    if parsed.is_truncated {
+        return ProbeOutcome {
+            status: "warning".to_owned(),
+            reason_code: Some("S3_FRESHNESS_UNVERIFIED".to_owned()),
+            duration_ms,
+            metrics,
+            evidence: sanitize_evidence_json(json!({
+                "endpoint": endpoint,
+                "bucket": bucket,
+                "prefix": prefix,
+                "object_count": object_count,
+                "truncated": true,
+                "message": "ListObjectsV2 remained truncated after pagination limit; freshness cannot be guaranteed.",
+            })),
+        };
     }
 
     if object_count < min_object_count || (object_count == 0 && min_object_count > 0) {
@@ -416,6 +439,7 @@ mod tests {
         let auth = head_failure_outcome(
             "https://is3.cloudhost.id",
             "serverekauto",
+            "ciputat/db/",
             403,
             90,
             None,
@@ -428,10 +452,12 @@ mod tests {
         );
         assert_eq!(auth.status, "critical");
         assert_eq!(auth.reason_code.as_deref(), Some("S3_AUTH_FAILED"));
+        assert_eq!(auth.metrics["prefix"], "ciputat/db/");
 
         let denied = head_failure_outcome(
             "https://is3.cloudhost.id",
             "serverekauto",
+            "ciputat/db/",
             403,
             90,
             None,
@@ -447,6 +473,7 @@ mod tests {
         let missing = head_failure_outcome(
             "https://is3.cloudhost.id",
             "serverekauto",
+            "ciputat/db/",
             404,
             90,
             None,
@@ -462,6 +489,7 @@ mod tests {
         let rate = head_failure_outcome(
             "https://is3.cloudhost.id",
             "serverekauto",
+            "ciputat/db/",
             429,
             90,
             None,
@@ -478,6 +506,7 @@ mod tests {
         let srv = head_failure_outcome(
             "https://is3.cloudhost.id",
             "serverekauto",
+            "ciputat/db/",
             500,
             90,
             None,
@@ -490,6 +519,43 @@ mod tests {
         );
         assert_eq!(srv.status, "critical");
         assert_eq!(srv.reason_code.as_deref(), Some("S3_ENDPOINT_5XX"));
+    }
+
+    #[test]
+    fn truncated_list_does_not_false_stale() {
+        let now = Utc::now();
+        let old_modified = (now - Duration::seconds(200_000)).to_rfc3339();
+        let truncated_xml = format!(
+            r#"<ListBucketResult>
+                <IsTruncated>true</IsTruncated>
+                <KeyCount>1</KeyCount>
+                <Contents>
+                    <Key>ciputat/db/old.sql.gz</Key>
+                    <LastModified>{old_modified}</LastModified>
+                    <Size>1024</Size>
+                </Contents>
+            </ListBucketResult>"#
+        );
+        let outcome = evaluate_list_response(
+            "https://is3.cloudhost.id",
+            "serverekauto",
+            "us-east-1",
+            "path",
+            443,
+            "ciputat/db/",
+            200,
+            200,
+            &truncated_xml,
+            180,
+            86400,
+            1,
+            None,
+            None,
+            now,
+        );
+        assert_eq!(outcome.status, "warning");
+        assert_eq!(outcome.reason_code.as_deref(), Some("S3_FRESHNESS_UNVERIFIED"));
+        assert_eq!(outcome.metrics["freshness_verified"], false);
     }
 
     #[test]

@@ -49,10 +49,10 @@ Root direktori yang diizinkan:
 
 ## 3. Catatan Penting
 
-1. **Urutan `ListObjectsV2`**: S3 mengurutkan hasil `ListObjectsV2` berdasarkan key (leksikografis), bukan `LastModified`. Pastikan nama file backup di dalam prefix bersifat kronologis (mis. `ekauto-YYYY-MM-DD-HHMM.sql.gz`) atau atur `list_limit` (maks 100) cukup besar.
+1. **Urutan `ListObjectsV2` & Pagination**: S3 mengurutkan hasil `ListObjectsV2` berdasarkan key (leksikografis), bukan `LastModified`. Probe otomatis melakukan pagination (`continuation-token`) hingga maksimal 10 halaman (1000 objek). Jika setelah 10 halaman hasil masih `IsTruncated=true`, probe tidak menandai stale sebagai critical palsu, melainkan `warning` (`S3_FRESHNESS_UNVERIFIED`, `freshness_verified = false`). Disarankan tetap mengatur `list_limit` (maks 100) atau prefix kronologis agar efisien.
 2. **Keamanan & SSRF**:
    - Hanya HTTPS secara default (`S3_ALLOW_INSECURE=true` hanya untuk MinIO privat).
-   - IP metadata/loopback selalu ditolak; IP privat RFC1918 hanya diizinkan jika `S3_ALLOW_PRIVATE_ENDPOINTS=true`.
+   - IP metadata/loopback/IP non-standar selalu ditolak (baik sebelum maupun sesudah DNS lookup); IP privat RFC1918 hanya diizinkan jika `S3_ALLOW_PRIVATE_ENDPOINTS=true`.
 3. **IAM Minimum**: `s3:ListBucket` dan `s3:GetBucketLocation`. Jika `HeadBucket` berhasil tetapi `s3:ListBucket` ditolak (`403`), probe berstatus `warning` (`S3_LIST_DENIED`) dengan `freshness_verified = false`.
-4. **Channel Alert**: Alert `S3_*` bersifat **dashboard-only** (`/alerts` dan halaman server) dan tidak mengirim notifikasi Telegram baik saat alert baru maupun recovery.
+4. **Channel Alert**: Alert `S3_*` (serta `TLS_INVALID` pada server collector `s3`) bersifat **dashboard-only** (`/alerts` dan halaman server) dan tidak mengirim notifikasi Telegram baik saat alert baru maupun recovery. Status `S3_RATE_LIMITED` (`429` setelah 1x retry) dicatat sebagai `warning` di probe tanpa membuat alert baru.
 

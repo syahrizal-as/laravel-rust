@@ -16,7 +16,7 @@ use crate::models::{Server, ServerCheck};
 use crate::probes::ProbeOutcome;
 
 use self::credentials::S3Credentials;
-use self::sigv4::{canonical_query, format_host_header, sign_request};
+use self::sigv4::{canonical_query, sign_request};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct S3Config {
@@ -167,17 +167,51 @@ pub fn parse_s3_config_str(raw: &Value) -> Result<S3Config, String> {
     })
 }
 
+fn is_blocked_ip(ip: IpAddr, allow_private: bool) -> Result<(), String> {
+    let is_blocked_always = match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.octets() == [169, 254, 169, 254]
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_multicast(),
+    };
+    if is_blocked_always {
+        return Err("Alamat IP loopback/link-local/metadata tidak diizinkan.".to_owned());
+    }
+    let is_private = match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    if is_private && !allow_private {
+        return Err(
+            "Alamat IP privat RFC1918 ditolak (aktifkan S3_ALLOW_PRIVATE_ENDPOINTS=true jika diperlukan).".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 pub fn validate_endpoint_hostname(hostname: &str, allow_private: bool) -> Result<String, String> {
     let clean = hostname.trim().to_ascii_lowercase();
     if clean.is_empty()
+        || clean.len() > 253
         || clean.contains("://")
+        || clean.contains('@')
+        || clean.contains('%')
         || clean.contains('/')
         || clean.contains('?')
         || clean.contains('#')
         || clean.contains(':')
+        || clean.contains("..")
+        || clean.ends_with('.')
+        || clean.starts_with('.')
         || clean.chars().any(char::is_whitespace)
     {
-        return Err("Hostname endpoint S3 harus berupa hostname murni tanpa scheme, port, atau path.".to_owned());
+        return Err(
+            "Hostname endpoint S3 harus berupa hostname murni tanpa scheme, userinfo, port, atau path.".to_owned(),
+        );
     }
 
     if clean == "localhost" || clean == "metadata.google.internal" || clean.ends_with(".internal") {
@@ -185,32 +219,52 @@ pub fn validate_endpoint_hostname(hostname: &str, allow_private: bool) -> Result
     }
 
     if let Ok(ip) = IpAddr::from_str(&clean) {
-        let is_blocked_always = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_unspecified()
-                    || v4.is_link_local()
-                    || v4.is_multicast()
-                    || v4.octets() == [169, 254, 169, 254]
-            }
-            IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_multicast(),
-        };
-        if is_blocked_always {
-            return Err("Alamat IP loopback/link-local/metadata tidak diizinkan.".to_owned());
-        }
-        let is_private = match ip {
-            IpAddr::V4(v4) => v4.is_private(),
-            IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
-        };
-        if is_private && !allow_private {
-            return Err(
-                "Alamat IP privat RFC1918 ditolak (aktifkan S3_ALLOW_PRIVATE_ENDPOINTS=true jika diperlukan)."
-                    .to_owned(),
-            );
+        is_blocked_ip(ip, allow_private)?;
+        return Ok(clean);
+    }
+
+    // Reject non-standard numeric/hex/octal IPv4 forms such as 127.1 or 0x7f000001
+    let labels: Vec<&str> = clean.split('.').collect();
+    let all_numeric_or_hex = labels.iter().all(|lbl| {
+        !lbl.is_empty()
+            && (lbl.bytes().all(|b| b.is_ascii_digit())
+                || lbl
+                    .strip_prefix("0x")
+                    .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())))
+    });
+    if all_numeric_or_hex {
+        return Err("Format alamat IP non-standar tidak diizinkan (SSRF guard).".to_owned());
+    }
+
+    // Validate strict DNS hostname labels
+    for lbl in &labels {
+        if lbl.is_empty()
+            || lbl.len() > 63
+            || lbl.starts_with('-')
+            || lbl.ends_with('-')
+            || !lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err("Format hostname endpoint S3 tidak valid.".to_owned());
         }
     }
 
+    let parsed = client::reqwest::Url::parse(&format!("https://{clean}/"))
+        .map_err(|_| "Hostname endpoint S3 gagal diparse sebagai URL.".to_owned())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.host_str() != Some(clean.as_str()) {
+        return Err("Hostname endpoint S3 tidak valid (SSRF guard).".to_owned());
+    }
+
     Ok(clean)
+}
+
+async fn validate_resolved_ips(hostname: &str, port: u16, allow_private: bool) -> Result<(), String> {
+    let addrs = tokio::net::lookup_host((hostname, port))
+        .await
+        .map_err(|err| format!("Gagal resolve DNS endpoint S3 '{hostname}': {err}"))?;
+    for addr in addrs {
+        is_blocked_ip(addr.ip(), allow_private)?;
+    }
+    Ok(())
 }
 
 pub fn build_targets(hostname: &str, cfg: &S3Config, use_http: bool) -> S3RequestTargets {
@@ -227,10 +281,10 @@ pub fn build_targets(hostname: &str, cfg: &S3Config, use_http: bool) -> S3Reques
     } else {
         format!("{}:{}", target_host, cfg.port)
     };
-    let host_header = if cfg.port == 443 && !use_http {
+    let host_header = if (cfg.port == 443 && !use_http) || (cfg.port == 80 && use_http) {
         target_host.clone()
     } else {
-        format_host_header(&target_host, cfg.port)
+        format!("{target_host}:{}", cfg.port)
     };
 
     let base_endpoint = format!("{scheme}://{host_with_port}");
@@ -335,6 +389,26 @@ pub async fn run(server: &Server, _server_check: &ServerCheck, timeout_seconds: 
         Err(msg) => return classify::config_invalid_outcome(&msg),
     };
 
+    let target_host = if cfg.addressing_style == "virtual" {
+        format!("{}.{}", cfg.bucket, hostname)
+    } else {
+        hostname.clone()
+    };
+    if let Err(msg) = validate_resolved_ips(&target_host, cfg.port, allow_private).await {
+        return classify::transport_error_outcome(
+            &format!(
+                "{}://{target_host}:{}",
+                if allow_insecure { "http" } else { "https" },
+                cfg.port
+            ),
+            &cfg.bucket,
+            &cfg.prefix,
+            0,
+            false,
+            &msg,
+        );
+    }
+
     let creds = match credentials::load(server.secret_reference.as_deref()) {
         Ok(c) => c,
         Err(outcome) => return outcome,
@@ -342,6 +416,9 @@ pub async fn run(server: &Server, _server_check: &ServerCheck, timeout_seconds: 
 
     execute_probe(&hostname, &cfg, &creds, timeout_seconds, allow_insecure).await
 }
+
+const MAX_LIST_PAGES: usize = 10;
+const MAX_TOTAL_OBJECTS: usize = 1000;
 
 pub async fn execute_probe(
     hostname: &str,
@@ -378,6 +455,7 @@ pub async fn execute_probe(
                 return classify::head_failure_outcome(
                     &targets.base_endpoint,
                     &cfg.bucket,
+                    &cfg.prefix,
                     status,
                     duration_ms,
                     region_hdr.as_deref(),
@@ -388,6 +466,7 @@ pub async fn execute_probe(
             return classify::transport_error_outcome(
                 &targets.base_endpoint,
                 &cfg.bucket,
+                &cfg.prefix,
                 duration_ms,
                 err.is_timeout(),
                 &err.to_string(),
@@ -406,6 +485,7 @@ pub async fn execute_probe(
         return classify::head_failure_outcome(
             &targets.base_endpoint,
             &cfg.bucket,
+            &cfg.prefix,
             head_status,
             duration_ms,
             head_region.as_deref(),
@@ -414,30 +494,96 @@ pub async fn execute_probe(
         );
     }
 
-    let query_refs: Vec<(&str, &str)> = targets
-        .list_query_params
-        .iter()
-        .map(|(k, v)| (*k, v.as_str()))
-        .collect();
+    let mut combined_objects = Vec::new();
+    let mut continuation_token: Option<String> = None;
+    let mut final_truncated = false;
+    let mut last_req_id = head_req_id.clone();
 
-    let list_res = send_signed_request(
-        "GET",
-        &targets.list_url,
-        &targets.host_header,
-        &targets.list_path,
-        &query_refs,
-        &cfg.region,
-        creds,
-        timeout,
-    )
-    .await;
+    for _page in 0..MAX_LIST_PAGES {
+        let mut page_params = targets.list_query_params.clone();
+        if let Some(tok) = continuation_token.as_deref() {
+            page_params.push(("continuation-token", tok.to_owned()));
+        }
+        let query_refs: Vec<(&str, &str)> = page_params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let canonical_q = canonical_query(&query_refs);
+        let page_url = format!("{}{}?{canonical_q}", targets.base_endpoint, targets.list_path);
 
-    let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+        let list_res = send_signed_request(
+            "GET",
+            &page_url,
+            &targets.host_header,
+            &targets.list_path,
+            &query_refs,
+            &cfg.region,
+            creds,
+            timeout,
+        )
+        .await;
 
-    let list_resp = match list_res {
-        Ok(resp) => resp,
-        Err(err) => {
-            if let Some(resp) = err.response() {
+        let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+
+        let list_resp = match list_res {
+            Ok(resp) => resp,
+            Err(err) => {
+                if let Some(resp) = err.response() {
+                    return classify::evaluate_list_response(
+                        &targets.base_endpoint,
+                        &cfg.bucket,
+                        &cfg.region,
+                        &cfg.addressing_style,
+                        cfg.port,
+                        &cfg.prefix,
+                        head_status,
+                        resp.status().as_u16(),
+                        &resp.text(),
+                        duration_ms,
+                        cfg.max_object_age_seconds,
+                        cfg.min_object_count,
+                        last_req_id.as_deref(),
+                        head_region.as_deref(),
+                        Utc::now(),
+                    );
+                }
+                return classify::transport_error_outcome(
+                    &targets.base_endpoint,
+                    &cfg.bucket,
+                    &cfg.prefix,
+                    duration_ms,
+                    err.is_timeout(),
+                    &err.to_string(),
+                );
+            }
+        };
+
+        let list_status = list_resp.status().as_u16();
+        if let Some(rid) = list_resp.header("x-amz-request-id") {
+            last_req_id = Some(rid.to_owned());
+        }
+        let list_body = list_resp.text().into_owned();
+
+        if list_status != 200 {
+            return classify::evaluate_list_response(
+                &targets.base_endpoint,
+                &cfg.bucket,
+                &cfg.region,
+                &cfg.addressing_style,
+                cfg.port,
+                &cfg.prefix,
+                head_status,
+                list_status,
+                &list_body,
+                duration_ms,
+                cfg.max_object_age_seconds,
+                cfg.min_object_count,
+                last_req_id.as_deref(),
+                head_region.as_deref(),
+                Utc::now(),
+            );
+        }
+
+        let parsed = match xml::parse_list_bucket_result(&list_body) {
+            Ok(p) => p,
+            Err(_) => {
                 return classify::evaluate_list_response(
                     &targets.base_endpoint,
                     &cfg.bucket,
@@ -446,45 +592,66 @@ pub async fn execute_probe(
                     cfg.port,
                     &cfg.prefix,
                     head_status,
-                    resp.status().as_u16(),
-                    &resp.text(),
+                    list_status,
+                    &list_body,
                     duration_ms,
                     cfg.max_object_age_seconds,
                     cfg.min_object_count,
-                    head_req_id.as_deref(),
+                    last_req_id.as_deref(),
                     head_region.as_deref(),
                     Utc::now(),
                 );
             }
-            return classify::transport_error_outcome(
-                &targets.base_endpoint,
-                &cfg.bucket,
-                duration_ms,
-                err.is_timeout(),
-                &err.to_string(),
-            );
+        };
+
+        combined_objects.extend(parsed.objects);
+        final_truncated = parsed.is_truncated;
+
+        if !parsed.is_truncated
+            || parsed.next_continuation_token.is_none()
+            || combined_objects.len() >= MAX_TOTAL_OBJECTS
+        {
+            break;
         }
+        continuation_token = parsed.next_continuation_token;
+    }
+
+    let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+    let mut metrics = serde_json::json!({
+        "endpoint": targets.base_endpoint,
+        "bucket": cfg.bucket,
+        "region": cfg.region,
+        "addressing_style": cfg.addressing_style,
+        "port": cfg.port,
+        "prefix": cfg.prefix,
+        "http_status": head_status,
+        "list_status": 200,
+        "latency_ms": duration_ms,
+        "bucket_reachable": true,
+    });
+    if let Some(rid) = last_req_id.as_deref() {
+        metrics["request_id"] = serde_json::json!(rid);
+    }
+    if let Some(br) = head_region.as_deref() {
+        metrics["bucket_region"] = serde_json::json!(br);
+    }
+
+    let merged = xml::S3ListResult {
+        is_truncated: final_truncated,
+        key_count: Some(combined_objects.len()),
+        next_continuation_token: None,
+        objects: combined_objects,
     };
 
-    let list_status = list_resp.status().as_u16();
-    let list_req_id = list_resp.header("x-amz-request-id").map(str::to_owned).or(head_req_id);
-    let list_body = list_resp.text().into_owned();
-
-    classify::evaluate_list_response(
+    classify::evaluate_parsed_list(
+        metrics,
         &targets.base_endpoint,
         &cfg.bucket,
-        &cfg.region,
-        &cfg.addressing_style,
-        cfg.port,
         &cfg.prefix,
-        head_status,
-        list_status,
-        &list_body,
+        &merged,
         duration_ms,
         cfg.max_object_age_seconds,
         cfg.min_object_count,
-        list_req_id.as_deref(),
-        head_region.as_deref(),
         Utc::now(),
     )
 }
@@ -534,10 +701,14 @@ mod tests {
     }
 
     #[test]
-    fn ssrf_blocks_metadata_and_loopback() {
+    fn ssrf_blocks_metadata_loopback_and_bypass_attempts() {
         assert!(validate_endpoint_hostname("169.254.169.254", true).is_err());
         assert!(validate_endpoint_hostname("127.0.0.1", true).is_err());
         assert!(validate_endpoint_hostname("metadata.google.internal", true).is_err());
+        assert!(validate_endpoint_hostname("foo@169.254.169.254", true).is_err());
+        assert!(validate_endpoint_hostname("127.1", true).is_err());
+        assert!(validate_endpoint_hostname("0x7f000001", true).is_err());
+        assert!(validate_endpoint_hostname("localhost.", true).is_err());
         assert!(validate_endpoint_hostname("10.0.0.5", false).is_err());
         assert!(validate_endpoint_hostname("10.0.0.5", true).is_ok());
         assert!(validate_endpoint_hostname("is3.cloudhost.id", false).is_ok());
