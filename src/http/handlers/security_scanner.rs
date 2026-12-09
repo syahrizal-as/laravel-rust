@@ -68,10 +68,15 @@ pub struct SecurityAlertRow {
     pub rule_code: String,
     pub category: String,
     pub title: String,
+    pub reason_code: String,
+    pub resource_key: String,
+    pub evidence: serde_json::Value,
     pub severity: String,
     pub state: String,
     pub occurrence_count: i32,
+    pub first_seen_at: Timestamp,
     pub last_seen_at: Timestamp,
+    pub resolved_at: Option<Timestamp>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +89,8 @@ pub struct SecurityEventRow {
     pub server_label: String,
     pub domain: String,
     pub ip: Option<String>,
+    pub path: Option<String>,
+    pub user_ref: Option<String>,
     pub message: String,
     pub severity: String,
     pub occurred_at: Timestamp,
@@ -252,10 +259,15 @@ async fn build_threat_hunting_data(range: &str) -> laravel::Result<ThreatHunting
             rule_code: a.rule_code.clone(),
             category: cat.to_owned(),
             title: a.title.clone(),
+            reason_code: a.reason_code.clone(),
+            resource_key: a.resource_key.clone(),
+            evidence: a.evidence.clone(),
             severity: a.severity.clone(),
             state: a.state.clone(),
             occurrence_count: a.occurrence_count,
+            first_seen_at: a.first_seen_at.clone(),
             last_seen_at: a.last_seen_at.clone(),
+            resolved_at: a.resolved_at.clone(),
         });
     }
 
@@ -306,6 +318,8 @@ async fn build_threat_hunting_data(range: &str) -> laravel::Result<ThreatHunting
                 .unwrap_or_else(|| format!("server#{}", ev.server_id)),
             domain: ev.domain.clone(),
             ip: ev.ip.clone(),
+            path: ev.path.clone(),
+            user_ref: ev.user_ref.clone(),
             message: ev
                 .message
                 .clone()
@@ -345,6 +359,8 @@ async fn build_threat_hunting_data(range: &str) -> laravel::Result<ThreatHunting
                 .map(|p| format!("port:{p}"))
                 .unwrap_or_else(|| "firewall".to_owned()),
             ip: Some(ae.ip.clone()),
+            path: None,
+            user_ref: None,
             message: format!("{} {} ({})", ae.action, ae.ip, ae.result),
             severity: sev.to_owned(),
             occurred_at: ae.created_at.clone(),
