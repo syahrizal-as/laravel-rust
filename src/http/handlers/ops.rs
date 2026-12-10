@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 use crate::access::detect_client_ip;
 use crate::models::{AuditLog, ChangeRequest, OpsExecution, Server, User};
 use crate::notifications;
-use crate::ops::{OpsAppInfo, execute_ops_and_record, list_ops, validate_ops_identifier};
+use crate::ops::{
+    OpsAppInfo, execute_ops_and_record_with_timeout, is_write_op, list_ops, resolve_op_timeout_secs,
+    validate_ops_identifier,
+};
 
 #[laravel::input]
 #[validate(anyone)]
@@ -108,8 +111,8 @@ pub async fn run(
         Err(msg) => invalid!(app_id => msg),
     };
     let op = match validate_ops_identifier(&input.op) {
-        Ok(o) if matches!(o.as_str(), "status" | "log" | "pull") => o,
-        _ => invalid!(op => "Operasi ops hanya mendukung status, log, atau pull."),
+        Ok(o) => o,
+        Err(msg) => invalid!(op => msg),
     };
 
     let list_res = match list_ops(&server).await {
@@ -121,12 +124,18 @@ pub async fn run(
         invalid!(app_id => "app_id tidak terdaftar di allowlist host target.");
     };
 
+    let allowed_ops = if !app.ops.is_empty() { &app.ops } else { &list_res.ops };
+    if !allowed_ops.iter().any(|allowed| allowed == &op) {
+        invalid!(op => format!("Operasi `{op}` tidak diizinkan untuk app `{}`.", app.id));
+    }
+
+    let op_timeout = resolve_op_timeout_secs(&list_res.op_timeouts, &op);
     let requester_ip = detect_client_ip(input.request()).ip;
     let now: Timestamp = laravel::now().into();
 
-    if op == "pull" {
+    if is_write_op(&list_res.read_only_ops, &op) {
         if !input.confirm {
-            invalid!(confirm => "Konfirmasi diperlukan untuk menjalankan git pull.");
+            invalid!(confirm => format!("Konfirmasi diperlukan untuk menjalankan `{op}`."));
         }
 
         let nonce = generate_nonce();
@@ -141,7 +150,8 @@ pub async fn run(
                 "app_id": app.id,
                 "app_path": app.path,
                 "branch": app.branch,
-                "op": "pull",
+                "op": op,
+                "timeout_seconds": op_timeout,
             }),
             status: "pending",
             nonce: nonce.clone(),
@@ -154,8 +164,13 @@ pub async fn run(
         })
         .await?;
 
+        let op_label = if op == "pull" {
+            "git pull --ff-only"
+        } else {
+            op.as_str()
+        };
         let prompt = format!(
-            "🚀 Approval: git pull --ff-only\nServer: {}\nApp: {} ({})\nBranch: {}\nDiminta oleh {} dari {}\n(berlaku 15 menit)",
+            "🚀 Approval: {op_label}\nServer: {}\nApp: {} ({})\nBranch: {}\nDiminta oleh {} dari {}\n(berlaku 15 menit)",
             server.label, app.id, app.path, app.branch, user.email, requester_ip
         );
 
@@ -181,7 +196,7 @@ pub async fn run(
                 "server_id": server.id,
                 "app_id": app.id,
                 "app_path": app.path,
-                "op": "pull",
+                "op": op,
             })),
             Some(requester_ip),
         )
@@ -190,14 +205,15 @@ pub async fn run(
         session.flash(
             "status",
             format!(
-                "Permintaan git pull untuk `{}` di {} dikirim ke Telegram untuk approval (berlaku 15 menit).",
-                app.id, server.label
+                "Permintaan `{}` untuk `{}` di {} dikirim ke Telegram untuk approval (berlaku 15 menit).",
+                op, app.id, server.label
             ),
         );
         return Ok(Redirect::back());
     }
 
-    let exec = execute_ops_and_record(&server, Some(user.id), &app.id, &app.path, &op, now).await?;
+    let exec =
+        execute_ops_and_record_with_timeout(&server, Some(user.id), &app.id, &app.path, &op, now, op_timeout).await?;
 
     AuditLog::record(
         Some(user.id),

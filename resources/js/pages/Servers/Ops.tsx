@@ -7,6 +7,7 @@ interface OpsAppInfo {
     id: string;
     path: string;
     branch: string;
+    ops?: string[];
 }
 
 interface OpsExecutionItem {
@@ -74,7 +75,10 @@ export default function ServerOps({
     pendingRequests,
 }: ServerOpsProps) {
     const [runningKey, setRunningKey] = useState<string | null>(null);
-    const [pullConfirmApp, setPullConfirmApp] = useState<OpsAppInfo | null>(null);
+    const [writeConfirm, setWriteConfirm] = useState<{ app: OpsAppInfo; op: string } | null>(null);
+
+    const isReadOnlyOp = (opName: string) =>
+        readOnlyOps.length > 0 ? readOnlyOps.includes(opName) : opName === 'status' || opName === 'log';
 
     const runOp = (appId: string, op: string, confirm = false) => {
         setRunningKey(`${appId}:${op}`);
@@ -85,7 +89,7 @@ export default function ServerOps({
                 preserveScroll: true,
                 onFinish: () => {
                     setRunningKey(null);
-                    setPullConfirmApp(null);
+                    setWriteConfirm(null);
                 },
             },
         );
@@ -143,8 +147,8 @@ export default function ServerOps({
                             Aplikasi Terdaftar ({apps.length})
                         </h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                            `status` &amp; `log` langsung dieksekusi; `pull` (`git pull --ff-only`) membutuhkan approval
-                            Telegram owner (15 menit).
+                            Operasi read-only (`status`, `log`) langsung dieksekusi; operasi write (`pull`, `deploy`)
+                            membutuhkan approval Telegram owner (15 menit).
                         </p>
                     </div>
 
@@ -174,8 +178,8 @@ export default function ServerOps({
                                     </div>
 
                                     <div className="flex flex-wrap items-center gap-2">
-                                        {availableOps.map((opName) => {
-                                            const isReadOnly = readOnlyOps.includes(opName) || opName !== 'pull';
+                                        {(app.ops && app.ops.length > 0 ? app.ops : availableOps).map((opName) => {
+                                            const isReadOnly = isReadOnlyOp(opName);
                                             const isRunning = runningKey === `${app.id}:${opName}`;
                                             return (
                                                 <button
@@ -183,8 +187,8 @@ export default function ServerOps({
                                                     type="button"
                                                     disabled={runningKey !== null}
                                                     onClick={() => {
-                                                        if (opName === 'pull') {
-                                                            setPullConfirmApp(app);
+                                                        if (!isReadOnly) {
+                                                            setWriteConfirm({ app, op: opName });
                                                         } else {
                                                             runOp(app.id, opName, false);
                                                         }
@@ -271,27 +275,31 @@ export default function ServerOps({
                 </section>
             </div>
 
-            {pullConfirmApp && (
+            {writeConfirm && (
                 <div
                     className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
-                    onClick={() => setPullConfirmApp(null)}
+                    onClick={() => setWriteConfirm(null)}
                 >
                     <div
                         className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
                         onClick={(e) => e.stopPropagation()}
                     >
                         <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                            Konfirmasi Git Pull (--ff-only)
+                            Konfirmasi Operasi `{writeConfirm.op}`
                         </h3>
                         <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-                            Aksi <span className="font-mono font-semibold">git pull --ff-only</span> untuk{' '}
-                            <span className="font-mono font-semibold">{pullConfirmApp.id}</span> ({pullConfirmApp.path})
-                            membutuhkan <span className="font-semibold">approval Telegram owner (15 menit)</span>.
+                            Aksi{' '}
+                            <span className="font-mono font-semibold">
+                                {writeConfirm.op === 'pull' ? 'git pull --ff-only' : writeConfirm.op}
+                            </span>{' '}
+                            untuk <span className="font-mono font-semibold">{writeConfirm.app.id}</span> (
+                            {writeConfirm.app.path}) membutuhkan{' '}
+                            <span className="font-semibold">approval Telegram owner (15 menit)</span>.
                         </p>
                         <div className="mt-5 flex justify-end gap-2">
                             <button
                                 type="button"
-                                onClick={() => setPullConfirmApp(null)}
+                                onClick={() => setWriteConfirm(null)}
                                 className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                             >
                                 Batal
@@ -299,7 +307,7 @@ export default function ServerOps({
                             <button
                                 type="button"
                                 disabled={runningKey !== null}
-                                onClick={() => runOp(pullConfirmApp.id, 'pull', true)}
+                                onClick={() => runOp(writeConfirm.app.id, writeConfirm.op, true)}
                                 className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                             >
                                 Kirim Permintaan Approval

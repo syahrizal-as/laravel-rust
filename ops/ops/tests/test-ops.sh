@@ -24,7 +24,11 @@ cat > "$ALLOWLIST" <<EOF
       "id": "demo-app",
       "path": "$REPO_DIR",
       "service_user": "$(id -un)",
-      "git": {"remote_prefix": "git@github.com:example/", "branch": "main"}
+      "git": {"remote_prefix": "git@github.com:example/", "branch": "main"},
+      "ops": {
+        "deploy": {"argv": ["/usr/local/bin/nonexistent-deploy-bin"], "runs_as": "root", "timeout_seconds": 600},
+        "bad_root": {"argv": ["/tmp/evil.sh"], "runs_as": "root", "timeout_seconds": 60}
+      }
     }
   ],
   "ops": {
@@ -63,3 +67,17 @@ rc=0
 bash "$OPS_BIN" run demo-app "status;id" >/dev/null || rc=$?
 [[ "$rc" -eq 65 ]]
 echo "PASS [sentinel-ops rejects invalid op chars with 65]"
+
+echo "$list_out" | grep -q '"deploy":600'
+echo "PASS [sentinel-ops list exposes per-op timeout]"
+
+rc=0
+deploy_out="$(bash "$OPS_BIN" run demo-app deploy)" || rc=$?
+[[ "$rc" -ne 0 ]]
+echo "$deploy_out" | grep -q 'Binary not found'
+echo "PASS [sentinel-ops deploy reports missing binary cleanly]"
+
+rc=0
+bash "$OPS_BIN" run demo-app bad_root >/dev/null || rc=$?
+[[ "$rc" -ne 0 ]]
+echo "PASS [sentinel-ops rejects runs_as=root outside /usr/local/bin]"

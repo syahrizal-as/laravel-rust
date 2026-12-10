@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use laravel::model::create;
@@ -21,6 +22,8 @@ pub struct OpsAppInfo {
     pub path: String,
     #[serde(default = "default_branch")]
     pub branch: String,
+    #[serde(default)]
+    pub ops: Vec<String>,
 }
 
 fn default_branch() -> String {
@@ -37,7 +40,26 @@ pub struct OpsListResponse {
     #[serde(default)]
     pub read_only_ops: Vec<String>,
     #[serde(default)]
+    pub op_timeouts: HashMap<String, u64>,
+    #[serde(default)]
     pub error: Option<String>,
+}
+
+pub fn resolve_op_timeout_secs(op_timeouts: &HashMap<String, u64>, op: &str) -> u64 {
+    op_timeouts
+        .get(op)
+        .copied()
+        .unwrap_or(120)
+        .saturating_add(15)
+        .max(OPS_HELPER_TIMEOUT_SECS)
+}
+
+pub fn is_write_op(read_only_ops: &[String], op: &str) -> bool {
+    if read_only_ops.is_empty() {
+        !matches!(op, "status" | "log")
+    } else {
+        !read_only_ops.iter().any(|r| r == op)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +146,14 @@ pub fn sanitize_ops_output(raw: &str) -> String {
 }
 
 pub async fn run_sentinel_ops_raw(server: &Server, gateway_cmd: &str) -> Result<String, String> {
+    run_sentinel_ops_raw_with_timeout(server, gateway_cmd, OPS_HELPER_TIMEOUT_SECS).await
+}
+
+pub async fn run_sentinel_ops_raw_with_timeout(
+    server: &Server,
+    gateway_cmd: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
     let key_path = resolve_secret_key_path(server.secret_reference.as_deref()).map_err(|outcome| {
         outcome
             .evidence
@@ -135,7 +165,8 @@ pub async fn run_sentinel_ops_raw(server: &Server, gateway_cmd: &str) -> Result<
 
     let (ssh_port, ssh_user) = resolve_ssh_target_params(server).await;
     let connect_timeout = Duration::from_secs(OPS_CONNECT_TIMEOUT_SECS);
-    let exec_timeout = Duration::from_secs(OPS_HELPER_TIMEOUT_SECS);
+    let effective_timeout = timeout_secs.max(OPS_HELPER_TIMEOUT_SECS);
+    let exec_timeout = Duration::from_secs(effective_timeout);
     let addr = format!("{}:{ssh_port}", server.hostname);
 
     match tokio::time::timeout(connect_timeout, TcpStream::connect(&addr)).await {
@@ -165,7 +196,7 @@ pub async fn run_sentinel_ops_raw(server: &Server, gateway_cmd: &str) -> Result<
         Ok(Ok(out)) => out,
         Ok(Err(err)) => return Err(format!("Gagal menjalankan proses SSH: {err}")),
         Err(_) => {
-            return Err(format!("Eksekusi sentinel-ops timeout ({OPS_HELPER_TIMEOUT_SECS}s)."));
+            return Err(format!("Eksekusi sentinel-ops timeout ({effective_timeout}s)."));
         }
     };
 
@@ -216,6 +247,7 @@ pub async fn list_ops(server: &Server) -> Result<OpsListResponse, String> {
     Ok(parsed)
 }
 
+#[allow(dead_code)]
 pub async fn execute_ops_and_record(
     server: &Server,
     user_id: Option<i64>,
@@ -224,12 +256,33 @@ pub async fn execute_ops_and_record(
     op: &str,
     requested_at: Timestamp,
 ) -> laravel::Result<OpsExecution> {
+    execute_ops_and_record_with_timeout(
+        server,
+        user_id,
+        app_id,
+        app_path,
+        op,
+        requested_at,
+        OPS_HELPER_TIMEOUT_SECS,
+    )
+    .await
+}
+
+pub async fn execute_ops_and_record_with_timeout(
+    server: &Server,
+    user_id: Option<i64>,
+    app_id: &str,
+    app_path: &str,
+    op: &str,
+    requested_at: Timestamp,
+    timeout_secs: u64,
+) -> laravel::Result<OpsExecution> {
     let valid_app = validate_ops_identifier(app_id).map_err(laravel::Error::msg)?;
     let valid_op = validate_ops_identifier(op).map_err(laravel::Error::msg)?;
     let cmd = format!("ops run {valid_app} {valid_op}");
 
     let started = Instant::now();
-    let raw_res = run_sentinel_ops_raw(server, &cmd).await;
+    let raw_res = run_sentinel_ops_raw_with_timeout(server, &cmd, timeout_secs).await;
     let duration_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
 
     let (status, exit_code, stdout_tail, stderr_tail) = match raw_res {
@@ -316,5 +369,21 @@ mod tests {
         let capped = sanitize_ops_output(&long);
         assert!(capped.ends_with("\n...truncated"));
         assert!(capped.len() <= MAX_OUTPUT_BYTES + 20);
+    }
+
+    #[test]
+    fn resolves_per_op_timeout_and_write_ops() {
+        let mut timeouts = HashMap::new();
+        timeouts.insert("deploy".to_owned(), 600);
+        assert_eq!(resolve_op_timeout_secs(&timeouts, "deploy"), 615);
+        assert_eq!(resolve_op_timeout_secs(&timeouts, "status"), 135);
+
+        let ro = vec!["status".to_owned(), "log".to_owned()];
+        assert!(!is_write_op(&ro, "status"));
+        assert!(!is_write_op(&ro, "log"));
+        assert!(is_write_op(&ro, "pull"));
+        assert!(is_write_op(&ro, "deploy"));
+        assert!(is_write_op(&[], "deploy"));
+        assert!(!is_write_op(&[], "status"));
     }
 }

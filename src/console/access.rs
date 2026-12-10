@@ -341,11 +341,23 @@ pub async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::R
                 .and_then(|v| v.as_str())
                 .unwrap_or("main")
                 .to_owned();
-            let op = "pull";
+            let op = cr.payload.get("op").and_then(|v| v.as_str()).unwrap_or("pull");
+            let timeout_secs = cr
+                .payload
+                .get("timeout_seconds")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(125);
 
-            let exec =
-                crate::ops::execute_ops_and_record(&server, cr.requested_by, &app_id, &app_path, op, cr.created_at)
-                    .await?;
+            let exec = crate::ops::execute_ops_and_record_with_timeout(
+                &server,
+                cr.requested_by,
+                &app_id,
+                &app_path,
+                op,
+                cr.created_at,
+                timeout_secs,
+            )
+            .await?;
 
             let ok = exec.status == "ok";
             let _ = crate::models::AuditLog::record(
@@ -379,18 +391,12 @@ pub async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::R
             if ok {
                 Ok((
                     true,
-                    format!(
-                        "✅ Approved & Pulled: {app_id} ({branch}) di {}\n{snippet}",
-                        server.label
-                    ),
+                    format!("✅ Approved & {op}: {app_id} ({branch}) di {}\n{snippet}", server.label),
                 ))
             } else {
                 Ok((
                     false,
-                    format!(
-                        "❌ Approved tetapi git pull gagal: {app_id} di {}\n{snippet}",
-                        server.label
-                    ),
+                    format!("❌ Approved tetapi {op} gagal: {app_id} di {}\n{snippet}", server.label),
                 ))
             }
         }

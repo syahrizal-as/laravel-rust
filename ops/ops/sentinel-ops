@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # /usr/local/sbin/sentinel-ops (root:root 0755)
-# Restricted Git ops helper for JagaServer via sentinel-gateway.
+# Restricted Git & allowlisted deploy ops helper for JagaServer via sentinel-gateway.
 # Never accepts arbitrary shell commands or raw paths from caller.
 
 ALLOWLIST_FILE="${JAGA_OPS_ALLOWLIST:-/etc/jagaserver/ops-allowlist.json}"
@@ -20,29 +20,52 @@ case "$action" in
         python3 - <<'PY'
 import json
 import os
-import sys
 
 with open(os.environ["JAGA_OPS_ALLOWLIST"], "r", encoding="utf-8") as f:
     cfg = json.load(f)
 
+global_ops = cfg.get("ops") or {}
+global_timeout = int(cfg.get("timeout_seconds") or 120)
+op_timeouts = {}
+
+for name, spec in global_ops.items():
+    if isinstance(spec, dict) and spec.get("timeout_seconds"):
+        op_timeouts[name] = int(spec["timeout_seconds"])
+    else:
+        op_timeouts[name] = global_timeout
+
 apps = []
+all_ops = list(global_ops.keys())
 for app in cfg.get("apps", []):
     git_cfg = app.get("git") or {}
+    app_ops_dict = app.get("ops") if isinstance(app.get("ops"), dict) else {}
+    app_ops = list(global_ops.keys())
+    for name, spec in app_ops_dict.items():
+        if name not in app_ops:
+            app_ops.append(name)
+        if name not in all_ops:
+            all_ops.append(name)
+        if isinstance(spec, dict) and spec.get("timeout_seconds"):
+            op_timeouts[name] = max(op_timeouts.get(name, 0), int(spec["timeout_seconds"]))
+        elif name not in op_timeouts:
+            op_timeouts[name] = global_timeout
+
     apps.append({
         "id": app.get("id", ""),
         "path": app.get("path", ""),
         "branch": git_cfg.get("branch", "main"),
+        "ops": app_ops,
     })
 
-ops = list((cfg.get("ops") or {}).keys())
 read_only_ops = list(cfg.get("read_only_ops") or [])
 
 print(json.dumps({
     "ok": True,
     "action": "list",
     "apps": apps,
-    "ops": ops,
+    "ops": all_ops,
     "read_only_ops": read_only_ops,
+    "op_timeouts": op_timeouts,
 }, separators=(",", ":")))
 PY
         ;;
@@ -65,63 +88,107 @@ import sys
 app_id = sys.argv[1]
 op_id = sys.argv[2]
 MAX_BYTES = 8192
+ROOT_BIN_RE = re.compile(r"^/usr/local/bin/[A-Za-z0-9._-]+$")
 
 with open(os.environ["JAGA_OPS_ALLOWLIST"], "r", encoding="utf-8") as f:
     cfg = json.load(f)
 
 apps = {a.get("id"): a for a in cfg.get("apps", []) if isinstance(a, dict)}
-ops = cfg.get("ops") or {}
+global_ops = cfg.get("ops") or {}
 timeout_secs = int(cfg.get("timeout_seconds") or 120)
 
 if app_id not in apps:
     print(json.dumps({"ok": False, "error": f"Unknown app_id: {app_id}"}))
     sys.exit(2)
 
-if op_id not in ops or not isinstance(ops[op_id], list) or not ops[op_id]:
+app = apps[app_id]
+app_ops = app.get("ops") if isinstance(app.get("ops"), dict) else {}
+op_spec = app_ops.get(op_id, global_ops.get(op_id))
+
+if op_spec is None:
     print(json.dumps({"ok": False, "error": f"Unknown or invalid op: {op_id}"}))
     sys.exit(2)
 
-app = apps[app_id]
-app_path = app.get("path", "")
-service_user = app.get("service_user", "root")
-argv = [str(x) for x in ops[op_id]]
-if argv[0] != "git":
-    print(json.dumps({"ok": False, "error": "Only git commands are permitted in ops"}))
+runs_as = "service_user"
+if isinstance(op_spec, list):
+    argv = [str(x) for x in op_spec]
+elif isinstance(op_spec, dict):
+    raw_argv = op_spec.get("argv")
+    if not isinstance(raw_argv, list) or not raw_argv:
+        print(json.dumps({"ok": False, "error": f"Invalid op argv for: {op_id}"}))
+        sys.exit(2)
+    argv = [str(x) for x in raw_argv]
+    runs_as = str(op_spec.get("runs_as") or "service_user")
+    if op_spec.get("timeout_seconds"):
+        timeout_secs = int(op_spec["timeout_seconds"])
+else:
+    print(json.dumps({"ok": False, "error": f"Invalid op definition for: {op_id}"}))
     sys.exit(2)
 
-git_cfg = app.get("git") or {}
-ssh_key_path = git_cfg.get("ssh_key_path") or f"/etc/jagaserver/git/deploy-key-{app_id}"
-default_ssh_key = "/etc/jagaserver/git/deploy-key"
-token_file = git_cfg.get("token_file") or f"/etc/jagaserver/git/token-{app_id}"
+app_path = app.get("path", "")
+service_user = app.get("service_user", "root")
+no_sudo = os.environ.get("JAGA_OPS_NO_SUDO") == "1" or not shutil.which("sudo")
 
-env = {
-    "PATH": "/usr/local/bin:/usr/bin:/bin",
-    "HOME": f"/home/{service_user}",
-    "GIT_TERMINAL_PROMPT": "0",
-    "LC_ALL": "C.UTF-8",
-}
-
-if os.path.isfile(ssh_key_path):
-    env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-elif os.path.isfile(default_ssh_key):
-    env["GIT_SSH_COMMAND"] = f"ssh -i {default_ssh_key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-
-extra_git_args = []
-if os.path.isfile(token_file):
-    try:
-        with open(token_file, "r", encoding="utf-8") as tf:
-            token = tf.read().strip()
-        if token:
-            extra_git_args = ["-c", f"http.extraHeader=Authorization: Bearer {token}"]
-    except OSError:
-        pass
-
-git_cmd = ["git", "-C", app_path, *extra_git_args, *argv[1:]]
-if os.environ.get("JAGA_OPS_NO_SUDO") == "1" or not shutil.which("sudo"):
-    full_cmd = git_cmd
+if runs_as == "root":
+    binary = argv[0]
+    if not ROOT_BIN_RE.match(binary) or len(argv) != 1:
+        print(json.dumps({
+            "ok": False,
+            "error": f"runs_as=root rejected: binary must match ^/usr/local/bin/[A-Za-z0-9._-]+$ with no extra args",
+        }))
+        sys.exit(2)
+    if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        print(json.dumps({
+            "ok": False,
+            "action": "run",
+            "app_id": app_id,
+            "op": op_id,
+            "exit_code": 127,
+            "stdout": "",
+            "stderr": f"Binary not found or not executable: {binary}",
+        }))
+        sys.exit(1)
+    full_cmd = [binary] if no_sudo else ["sudo", "-n", binary]
+    run_env = None
 else:
-    env_pairs = [f"{k}={v}" for k, v in env.items()]
-    full_cmd = ["sudo", "-n", "-u", service_user, "env", "-i", *env_pairs, *git_cmd]
+    if argv[0] != "git":
+        print(json.dumps({"ok": False, "error": "Only git commands are permitted for service_user ops"}))
+        sys.exit(2)
+
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": f"/home/{service_user}",
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C.UTF-8",
+    }
+    git_cfg = app.get("git") or {}
+    ssh_key_path = git_cfg.get("ssh_key_path") or f"/etc/jagaserver/git/deploy-key-{app_id}"
+    default_ssh_key = "/etc/jagaserver/git/deploy-key"
+    token_file = git_cfg.get("token_file") or f"/etc/jagaserver/git/token-{app_id}"
+
+    if os.path.isfile(ssh_key_path):
+        env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+    elif os.path.isfile(default_ssh_key):
+        env["GIT_SSH_COMMAND"] = f"ssh -i {default_ssh_key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+    extra_git_args = []
+    if os.path.isfile(token_file):
+        try:
+            with open(token_file, "r", encoding="utf-8") as tf:
+                token = tf.read().strip()
+            if token:
+                extra_git_args = ["-c", f"http.extraHeader=Authorization: Bearer {token}"]
+        except OSError:
+            pass
+
+    git_cmd = ["git", "-C", app_path, *extra_git_args, *argv[1:]]
+    if no_sudo:
+        full_cmd = git_cmd
+        run_env = env
+    else:
+        env_pairs = [f"{k}={v}" for k, v in env.items()]
+        full_cmd = ["sudo", "-n", "-u", service_user, "env", "-i", *env_pairs, *git_cmd]
+        run_env = None
 
 def redact_and_cap(raw: str) -> str:
     patterns = [
@@ -143,7 +210,7 @@ def redact_and_cap(raw: str) -> str:
 try:
     proc = subprocess.run(
         full_cmd,
-        env=env if os.environ.get("JAGA_OPS_NO_SUDO") == "1" else None,
+        env=run_env,
         capture_output=True,
         text=True,
         timeout=timeout_secs,
