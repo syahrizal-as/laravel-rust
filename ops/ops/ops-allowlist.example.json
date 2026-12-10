@@ -1,0 +1,20 @@
+{
+  "apps": [
+    {
+      "id": "syahrizaldev-jagaserver",
+      "path": "/opt/jagaserver",
+      "service_user": "jagaserver",
+      "git": {
+        "remote_prefix": "git@github.com:syahrizal-as/",
+        "branch": "main"
+      }
+    }
+  ],
+  "ops": {
+    "status": ["git", "status", "--porcelain=v2", "--branch"],
+    "log": ["git", "log", "--oneline", "-5"],
+    "pull": ["git", "pull", "--ff-only"]
+  },
+  "read_only_ops": ["status", "log"],
+  "timeout_seconds": 120
+}

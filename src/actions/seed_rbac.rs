@@ -29,6 +29,7 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("users.manage", "Manage users and role assignments"),
     ("roles.manage", "Manage roles, permissions, and dynamic menus"),
     ("access.manage", "Manage self-service trusted IP and fail2ban unban"),
+    ("ops.run", "Run restricted Git ops (status, log, pull) via gateway"),
 ];
 
 const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
@@ -47,6 +48,7 @@ const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
             "users.manage",
             "roles.manage",
             "access.manage",
+            "ops.run",
         ],
     ),
     (
@@ -59,6 +61,7 @@ const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
             "alerts.acknowledge",
             "reports.view",
             "access.manage",
+            "ops.run",
         ],
     ),
     (

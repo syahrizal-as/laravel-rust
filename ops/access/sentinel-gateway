@@ -57,6 +57,17 @@ case "$cmd" in
         fi
         exec sudo -n /usr/local/sbin/sentinel-access unban "$ip"
         ;;
+    "ops list")
+        exec sudo -n /usr/local/sbin/sentinel-ops list
+        ;;
+    "ops run "*)
+        read -r _ _ app op extra <<<"$cmd"
+        if [[ ! "${app:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${op:-}" =~ ^[A-Za-z0-9_-]+$ || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: ops run <app-id> <op-id>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-ops run "$app" "$op"
+        ;;
     *)
         echo '{"ok":false,"error":"Command not permitted by sentinel-gateway"}'
         exit 65
