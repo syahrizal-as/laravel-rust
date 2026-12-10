@@ -21,11 +21,11 @@ if [[ "${1:-}" == "-n" ]]; then
 fi
 target="${1:-}"
 shift || true
-if [[ "$target" != "/usr/local/sbin/sentinel-access" ]]; then
+if [[ "$target" != "/usr/local/sbin/sentinel-access" && "$target" != "/usr/local/sbin/sentinel-ops" ]]; then
     echo "unexpected target: $target" >&2
     exit 99
 fi
-printf '%s\n' "$*" >> "$GATEWAY_TEST_LOG"
+printf '%s:%s\n' "$(basename "$target")" "$*" >> "$GATEWAY_TEST_LOG"
 echo '{"ok":true}'
 EOF
 chmod +x "$BIN_DIR/sudo"
@@ -70,17 +70,17 @@ assert_fail_65_no_call() {
 
 # 1. access list-all
 run_gw "access list-all" >/dev/null
-assert_last_call "list-all"
+assert_last_call "sentinel-access:list-all"
 echo "PASS [access list-all]"
 
 # 2. access revoke-rule 42 3306 125.162.164.198
 run_gw "access revoke-rule 42 3306 125.162.164.198" >/dev/null
-assert_last_call "revoke-rule 42 3306 125.162.164.198"
+assert_last_call "sentinel-access:revoke-rule 42 3306 125.162.164.198"
 echo "PASS [access revoke-rule]"
 
 # 3. access revoke-all 3306
 run_gw "access revoke-all 3306" >/dev/null
-assert_last_call "revoke-all 3306"
+assert_last_call "sentinel-access:revoke-all 3306"
 echo "PASS [access revoke-all]"
 
 # 4. Missing/extra/invalid arguments rejected with exit 65 and no helper call
@@ -93,11 +93,28 @@ echo "PASS [invalid args rejected with 65]"
 
 # 5. access list still works
 run_gw "access list" >/dev/null
-assert_last_call "list"
+assert_last_call "sentinel-access:list"
 echo "PASS [access list]"
 
 # 6. Unknown command still rejected
 assert_fail_65_no_call "rm -rf /"
+echo "PASS [unknown command rejected]"
+
+# 7. ops list and ops run
+run_gw "ops list" >/dev/null
+assert_last_call "sentinel-ops:list"
+echo "PASS [ops list]"
+
+run_gw "ops run syahrizaldev-jagaserver status" >/dev/null
+assert_last_call "sentinel-ops:run syahrizaldev-jagaserver status"
+echo "PASS [ops run]"
+
+# 8. ops injection / extra args rejected with exit 65
+assert_fail_65_no_call "ops run x status; rm -rf /"
+assert_fail_65_no_call "ops run x pull extra"
+assert_fail_65_no_call "ops run x"
+assert_fail_65_no_call "ops run ../bad status"
+echo "PASS [ops invalid args rejected with 65]"
 assert_fail_65_no_call "access reset"
 echo "PASS [unknown commands rejected]"
 

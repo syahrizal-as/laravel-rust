@@ -27,6 +27,9 @@ mon-app access:telegram-poll
 sudo bash ops/access/rollback-target.sh
 ```
 
+## Ops Git Terbatas (`sentinel-ops`)
+`sentinel-gateway` juga meneruskan perintah terbatas `ops list` dan `ops run <app-id> <op-id>` ke `/usr/local/sbin/sentinel-ops`. Lihat `ops/ops/README.md` untuk instalasi allowlist dan deploy key read-only di host target.
+
 ## Catatan Rollout
 - [ ] Host uji: Asabisa (`149.41.192.3`) — belum dipasang (menunggu review PR)
 - [ ] 4 host lain — menunggu hasil uji Asabisa

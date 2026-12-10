@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod listeners;
 pub mod models;
 pub mod notifications;
+pub mod ops;
 pub mod probes;
 pub mod routes;
 pub mod rules;

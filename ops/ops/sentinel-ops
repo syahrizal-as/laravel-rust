@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# /usr/local/sbin/sentinel-ops (root:root 0755)
+# Restricted Git ops helper for JagaServer via sentinel-gateway.
+# Never accepts arbitrary shell commands or raw paths from caller.
+
+ALLOWLIST_FILE="${JAGA_OPS_ALLOWLIST:-/etc/jagaserver/ops-allowlist.json}"
+action="${1:-}"
+
+if [[ ! -f "$ALLOWLIST_FILE" ]]; then
+    echo '{"ok":false,"error":"ops allowlist not configured on target host"}'
+    exit 1
+fi
+
+export JAGA_OPS_ALLOWLIST="$ALLOWLIST_FILE"
+
+case "$action" in
+    list)
+        python3 - <<'PY'
+import json
+import os
+import sys
+
+with open(os.environ["JAGA_OPS_ALLOWLIST"], "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+
+apps = []
+for app in cfg.get("apps", []):
+    git_cfg = app.get("git") or {}
+    apps.append({
+        "id": app.get("id", ""),
+        "path": app.get("path", ""),
+        "branch": git_cfg.get("branch", "main"),
+    })
+
+ops = list((cfg.get("ops") or {}).keys())
+read_only_ops = list(cfg.get("read_only_ops") or [])
+
+print(json.dumps({
+    "ok": True,
+    "action": "list",
+    "apps": apps,
+    "ops": ops,
+    "read_only_ops": read_only_ops,
+}, separators=(",", ":")))
+PY
+        ;;
+    run)
+        app_id="${2:-}"
+        op_id="${3:-}"
+        if [[ ! "$app_id" =~ ^[A-Za-z0-9_-]+$ || ! "$op_id" =~ ^[A-Za-z0-9_-]+$ || $# -ne 3 ]]; then
+            echo '{"ok":false,"error":"Usage: sentinel-ops run <app-id> <op-id>"}'
+            exit 65
+        fi
+
+        python3 - "$app_id" "$op_id" <<'PY'
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+app_id = sys.argv[1]
+op_id = sys.argv[2]
+MAX_BYTES = 8192
+
+with open(os.environ["JAGA_OPS_ALLOWLIST"], "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+
+apps = {a.get("id"): a for a in cfg.get("apps", []) if isinstance(a, dict)}
+ops = cfg.get("ops") or {}
+timeout_secs = int(cfg.get("timeout_seconds") or 120)
+
+if app_id not in apps:
+    print(json.dumps({"ok": False, "error": f"Unknown app_id: {app_id}"}))
+    sys.exit(2)
+
+if op_id not in ops or not isinstance(ops[op_id], list) or not ops[op_id]:
+    print(json.dumps({"ok": False, "error": f"Unknown or invalid op: {op_id}"}))
+    sys.exit(2)
+
+app = apps[app_id]
+app_path = app.get("path", "")
+service_user = app.get("service_user", "root")
+argv = [str(x) for x in ops[op_id]]
+if argv[0] != "git":
+    print(json.dumps({"ok": False, "error": "Only git commands are permitted in ops"}))
+    sys.exit(2)
+
+git_cfg = app.get("git") or {}
+ssh_key_path = git_cfg.get("ssh_key_path") or f"/etc/jagaserver/git/deploy-key-{app_id}"
+default_ssh_key = "/etc/jagaserver/git/deploy-key"
+token_file = git_cfg.get("token_file") or f"/etc/jagaserver/git/token-{app_id}"
+
+env = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "HOME": f"/home/{service_user}",
+    "GIT_TERMINAL_PROMPT": "0",
+    "LC_ALL": "C.UTF-8",
+}
+
+if os.path.isfile(ssh_key_path):
+    env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+elif os.path.isfile(default_ssh_key):
+    env["GIT_SSH_COMMAND"] = f"ssh -i {default_ssh_key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+extra_git_args = []
+if os.path.isfile(token_file):
+    try:
+        with open(token_file, "r", encoding="utf-8") as tf:
+            token = tf.read().strip()
+        if token:
+            extra_git_args = ["-c", f"http.extraHeader=Authorization: Bearer {token}"]
+    except OSError:
+        pass
+
+git_cmd = ["git", "-C", app_path, *extra_git_args, *argv[1:]]
+if os.environ.get("JAGA_OPS_NO_SUDO") == "1" or not shutil.which("sudo"):
+    full_cmd = git_cmd
+else:
+    env_pairs = [f"{k}={v}" for k, v in env.items()]
+    full_cmd = ["sudo", "-n", "-u", service_user, "env", "-i", *env_pairs, *git_cmd]
+
+def redact_and_cap(raw: str) -> str:
+    patterns = [
+        (r"gh[pousr]_[A-Za-z0-9_]+", "[REDACTED_TOKEN]"),
+        (r"github_pat_[A-Za-z0-9_]+", "[REDACTED_TOKEN]"),
+        (r"x-access-token:[^@\s]+", "x-access-token:[REDACTED]"),
+        (r"(?i)authorization:\s*(bearer|basic)\s+[^\s]+", "Authorization: \\1 [REDACTED]"),
+        (r"(?i)(password|token|secret)=([^\s&]+)", "\\1=[REDACTED]"),
+    ]
+    text = raw
+    for pat, repl in patterns:
+        text = re.sub(pat, repl, text)
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) > MAX_BYTES:
+        truncated = encoded[:MAX_BYTES].decode("utf-8", errors="ignore")
+        return truncated + "\n...truncated"
+    return text
+
+try:
+    proc = subprocess.run(
+        full_cmd,
+        env=env if os.environ.get("JAGA_OPS_NO_SUDO") == "1" else None,
+        capture_output=True,
+        text=True,
+        timeout=timeout_secs,
+    )
+    exit_code = proc.returncode
+    stdout = redact_and_cap(proc.stdout or "")
+    stderr = redact_and_cap(proc.stderr or "")
+except subprocess.TimeoutExpired as exc:
+    exit_code = 124
+    stdout = redact_and_cap((exc.stdout or b"").decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
+    stderr = redact_and_cap(f"Command timed out after {timeout_secs}s")
+except Exception as exc:
+    exit_code = 1
+    stdout = ""
+    stderr = redact_and_cap(str(exc))
+
+print(json.dumps({
+    "ok": exit_code == 0,
+    "action": "run",
+    "app_id": app_id,
+    "op": op_id,
+    "exit_code": exit_code,
+    "stdout": stdout,
+    "stderr": stderr,
+}, separators=(",", ":")))
+sys.exit(0 if exit_code == 0 else 1)
+PY
+        ;;
+    *)
+        echo '{"ok":false,"error":"Usage: sentinel-ops {list|run <app-id> <op-id>}"}'
+        exit 65
+        ;;
+esac

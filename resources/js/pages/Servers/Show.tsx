@@ -456,6 +456,14 @@ export default function ServerShow({
                             {key}
                         </button>
                     ))}
+                    {!isS3Server && (
+                        <Link
+                            href={`/servers/${server.id}/ops`}
+                            className="rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                            Ops Git →
+                        </Link>
+                    )}
                 </div>
 
                 <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
@@ -732,7 +740,8 @@ export default function ServerShow({
                                         )}
                                         {!isPublicS3Sentinel &&
                                             latestS3Probe &&
-                                            typeof latestS3Probe.metrics.latest_key === 'string' && (() => {
+                                            typeof latestS3Probe.metrics.latest_key === 'string' &&
+                                            (() => {
                                                 const isDailyGroup =
                                                     latestS3Probe.metrics.display_mode === 'daily_group';
                                                 const displayKey =

@@ -267,7 +267,7 @@ pub fn parse_ssh_target(config: &serde_json::Value) -> (u16, String) {
     (port, user)
 }
 
-async fn resolve_ssh_target_params(server: &Server) -> (u16, String) {
+pub async fn resolve_ssh_target_params(server: &Server) -> (u16, String) {
     if let Ok(Some(ssh_def)) = CheckDefinition::query()
         .filter(CheckDefinition::code.eq("ssh_host_snapshot"))
         .first()

@@ -319,6 +319,81 @@ pub async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::R
             notifications::set_setting(ACCESS_LOCKED_SETTING_KEY, "0").await?;
             Ok((true, "🔓 Approved & Unlocked: Access Control dibuka.".to_owned()))
         }
+        "ops.git_pull" => {
+            let Some(server) = server else {
+                return Ok((false, "Server tidak ditemukan".to_owned()));
+            };
+            let app_id = cr
+                .payload
+                .get("app_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let app_path = cr
+                .payload
+                .get("app_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let branch = cr
+                .payload
+                .get("branch")
+                .and_then(|v| v.as_str())
+                .unwrap_or("main")
+                .to_owned();
+            let op = "pull";
+
+            let exec =
+                crate::ops::execute_ops_and_record(&server, cr.requested_by, &app_id, &app_path, op, cr.created_at)
+                    .await?;
+
+            let ok = exec.status == "ok";
+            let _ = crate::models::AuditLog::record(
+                cr.requested_by,
+                "ops.executed",
+                "ops_execution",
+                Some(exec.id.to_string()),
+                Some(serde_json::json!({
+                    "server_id": server.id,
+                    "app_id": app_id,
+                    "app_path": app_path,
+                    "op": op,
+                    "status": exec.status,
+                    "exit_code": exec.exit_code,
+                    "change_request_id": cr.id,
+                })),
+                Some(cr.requester_ip.clone()),
+            )
+            .await;
+
+            let snippet = exec
+                .stdout_tail
+                .as_deref()
+                .or(exec.stderr_tail.as_deref())
+                .unwrap_or("-")
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" | ");
+
+            if ok {
+                Ok((
+                    true,
+                    format!(
+                        "✅ Approved & Pulled: {app_id} ({branch}) di {}\n{snippet}",
+                        server.label
+                    ),
+                ))
+            } else {
+                Ok((
+                    false,
+                    format!(
+                        "❌ Approved tetapi git pull gagal: {app_id} di {}\n{snippet}",
+                        server.label
+                    ),
+                ))
+            }
+        }
         other => Ok((false, format!("Unsupported change_request kind: {other}"))),
     }
 }
