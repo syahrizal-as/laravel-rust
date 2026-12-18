@@ -6,11 +6,14 @@ use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 
+use crate::models::{CheckDefinition, Server, ServerCheck};
 use crate::probes::ProbeOutcome;
 use crate::sanitization::{sanitize_evidence_json, sanitize_probe_text};
 
 pub const MAX_COLLECTOR_OUTPUT_BYTES: usize = 256 * 1024;
 const ALLOWED_COLLECTOR_COMMAND: &str = "/usr/local/sbin/sentinel-collector snapshot";
+pub const DEFAULT_SSH_PORT: u16 = 22;
+pub const DEFAULT_SSH_USER: &str = "sentinel_ro";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectorSnapshot {
@@ -252,6 +255,54 @@ fn mask_sql_literals(info: Option<String>) -> Option<String> {
     Some(out)
 }
 
+/// Reads `ssh_port` / `ssh_user` from a check config, falling back to the defaults for missing or invalid values.
+pub fn ssh_target_from_config(config: &serde_json::Value) -> (u16, String) {
+    let port = config
+        .get("ssh_port")
+        .and_then(|v| v.as_u64())
+        .filter(|&p| (1..=65535).contains(&p))
+        .map(|p| p as u16)
+        .unwrap_or(DEFAULT_SSH_PORT);
+    let user = config
+        .get("ssh_user")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SSH_USER)
+        .to_owned();
+    (port, user)
+}
+
+pub async fn resolve_ssh_target(server: &Server) -> (u16, String) {
+    if let Ok(Some(ssh_def)) = CheckDefinition::query()
+        .filter(CheckDefinition::code.eq("ssh_host_snapshot"))
+        .first()
+        .await
+        && let Ok(Some(sc)) = ServerCheck::query()
+            .filter(ServerCheck::server_id.eq(server.id) & ServerCheck::check_definition_id.eq(ssh_def.id))
+            .first()
+            .await
+    {
+        return ssh_target_from_config(&sc.config);
+    }
+
+    if let Ok(checks) = ServerCheck::query()
+        .filter(ServerCheck::server_id.eq(server.id))
+        .get()
+        .await
+        && let Some(sc) = checks.iter().find(|sc| {
+            sc.config
+                .get("ssh_port")
+                .and_then(|v| v.as_u64())
+                .is_some_and(|p| (1..=65535).contains(&p))
+        })
+    {
+        return ssh_target_from_config(&sc.config);
+    }
+
+    (DEFAULT_SSH_PORT, DEFAULT_SSH_USER.to_owned())
+}
+
 pub fn resolve_secret_key_path(secret_reference: Option<&str>) -> Result<String, ProbeOutcome> {
     let Some(reference) = secret_reference.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(collector_failure(
@@ -488,5 +539,42 @@ fn collector_failure(status: &str, reason_code: &str, duration_ms: i32, message:
             "reason": reason_code,
             "message": message,
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_target_from_config_validates_port_and_user() {
+        assert_eq!(
+            ssh_target_from_config(&serde_json::json!({"ssh_port": 3456})),
+            (3456, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            ssh_target_from_config(&serde_json::json!({"ssh_port": 22, "ssh_user": "deploy"})),
+            (22, "deploy".to_owned())
+        );
+        assert_eq!(
+            ssh_target_from_config(&serde_json::json!({})),
+            (22, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            ssh_target_from_config(&serde_json::json!({"ssh_port": 0})),
+            (22, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            ssh_target_from_config(&serde_json::json!({"ssh_port": 70000})),
+            (22, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            ssh_target_from_config(&serde_json::json!({"ssh_port": "3456"})),
+            (22, "sentinel_ro".to_owned())
+        );
+        assert_eq!(
+            ssh_target_from_config(&serde_json::json!({"ssh_port": 3456, "ssh_user": "   "})),
+            (3456, "sentinel_ro".to_owned())
+        );
     }
 }

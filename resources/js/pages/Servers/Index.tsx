@@ -37,8 +37,10 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
         lifecycle_status: 'active',
         timezone: 'Asia/Jakarta',
         owner_team: '',
-        collector_type: 'ssh',
+        collector_type: 'http_only',
         secret_reference: '',
+        ssh_port: '',
+        ssh_user: '',
         s3_config: defaultS3Config() as S3Config,
         public_domains: [] as string[],
         tags: ['pilot'],
@@ -63,6 +65,14 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
         transform((formData) => ({
             ...formData,
             s3_config: formData.collector_type === 's3' ? formData.s3_config : undefined,
+            ssh_port:
+                formData.collector_type === 'ssh' && formData.ssh_port.trim() !== ''
+                    ? Number(formData.ssh_port)
+                    : undefined,
+            ssh_user:
+                formData.collector_type === 'ssh' && formData.ssh_user.trim() !== ''
+                    ? formData.ssh_user.trim()
+                    : undefined,
         }));
         post('/servers', {
             onSuccess: () => {
@@ -197,8 +207,8 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                                 onChange={(e) => setData('collector_type', e.target.value)}
                                 className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
                             >
-                                <option value="ssh">ssh (read-only allowlist)</option>
-                                <option value="http_only">http_only</option>
+                                <option value="http_only">http_only (cek HTTP/TLS saja)</option>
+                                <option value="ssh">ssh (read-only allowlist, butuh key)</option>
                                 <option value="s3">s3 (object storage)</option>
                             </select>
                         </div>
@@ -206,6 +216,7 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                         <div>
                             <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                                 Secret Reference
+                                {data.collector_type !== 'http_only' && <span className="text-rose-500"> *</span>}
                             </label>
                             <input
                                 type="text"
@@ -222,6 +233,39 @@ export default function ServersIndex({ servers, filters, canManage }: ServersInd
                                 <p className="mt-1 text-xs text-rose-400">{errors.secret_reference}</p>
                             )}
                         </div>
+
+                        {data.collector_type === 'ssh' && (
+                            <>
+                                <div>
+                                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                        SSH Port
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        max={65535}
+                                        value={data.ssh_port}
+                                        onChange={(e) => setData('ssh_port', e.target.value)}
+                                        placeholder="22"
+                                        className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                                    />
+                                    {errors.ssh_port && <p className="mt-1 text-xs text-rose-400">{errors.ssh_port}</p>}
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                                        SSH User
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={data.ssh_user}
+                                        onChange={(e) => setData('ssh_user', e.target.value)}
+                                        placeholder="sentinel_ro"
+                                        className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                                    />
+                                    {errors.ssh_user && <p className="mt-1 text-xs text-rose-400">{errors.ssh_user}</p>}
+                                </div>
+                            </>
+                        )}
 
                         {data.collector_type === 's3' && (
                             <S3ConfigFields

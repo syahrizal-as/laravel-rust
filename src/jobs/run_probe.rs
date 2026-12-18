@@ -159,27 +159,16 @@ async fn execute_probe(
                 .and_then(|v| v.as_i64())
                 .map(|p| p as u16)
                 .or_else(|| endpoint.as_ref().map(|ep| ep.port as u16))
-                .unwrap_or(22);
+                .unwrap_or(probes::ssh::DEFAULT_SSH_PORT);
             let host = endpoint.map(|ep| ep.host).unwrap_or_else(|| server.hostname.clone());
             probes::tcp::run(&host, port, timeout_secs).await
         }
         "ssh" => {
-            let port = server_check
-                .config
-                .get("ssh_port")
-                .and_then(|v| v.as_i64())
-                .map(|p| p as u16)
-                .unwrap_or(22);
-            let username = server_check
-                .config
-                .get("ssh_user")
-                .and_then(|v| v.as_str())
-                .unwrap_or("sentinel_ro");
-
+            let (port, username) = probes::ssh::ssh_target_from_config(&server_check.config);
             probes::ssh::run(
                 &server.hostname,
                 port,
-                username,
+                &username,
                 server.secret_reference.as_deref(),
                 timeout_secs,
             )

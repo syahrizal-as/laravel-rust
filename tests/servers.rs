@@ -1,5 +1,6 @@
 use app::actions::seed_rbac;
 use app::models::{AuditLog, Endpoint, MaintenanceWindow, Server, User};
+use app::probes::ssh::resolve_ssh_target;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
@@ -336,4 +337,172 @@ async fn owner_can_update_server_label_and_provider(app: Application) {
     let reloaded = Server::find(server.id).await.unwrap().unwrap();
     assert_eq!(reloaded.label, "Renamed Prod Server");
     assert_eq!(reloaded.provider, "digitalocean");
+}
+
+#[laravel::test]
+async fn ssh_server_requires_secret_and_stores_custom_port_and_user(app: Application) {
+    seed_rbac().await.unwrap();
+
+    let owner = create!(User::factory() {
+        email: "owner@hermes.local",
+    })
+    .await
+    .unwrap();
+    owner.assign_role("owner").await.unwrap();
+
+    let payload = |extra: serde_json::Value| {
+        let mut base = json!({
+            "label": "Custom Port Host",
+            "hostname": "103.10.10.9",
+            "provider": "sumopod",
+            "environment": "production",
+            "lifecycle_status": "active",
+            "timezone": "Asia/Jakarta",
+            "collector_type": "ssh",
+        });
+        base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        base
+    };
+
+    app.post("/servers")
+        .acting_as(&owner)
+        .json(payload(json!({})))
+        .await
+        .assert_invalid(&["secret_reference"]);
+
+    app.post("/servers")
+        .acting_as(&owner)
+        .json(payload(json!({
+            "secret_reference": "file:///run/secrets/sentinel-key",
+            "ssh_user": "-oProxyCommand=evil",
+        })))
+        .await
+        .assert_invalid(&["ssh_user"]);
+
+    app.post("/servers")
+        .acting_as(&owner)
+        .json(payload(json!({
+            "secret_reference": "file:///run/secrets/sentinel-key",
+            "ssh_port": 3456,
+            "ssh_user": "deploy",
+        })))
+        .await
+        .assert_redirect();
+
+    let server = Server::query()
+        .filter(Server::label.eq("Custom Port Host"))
+        .first()
+        .await
+        .unwrap()
+        .expect("server should exist");
+
+    assert_eq!(resolve_ssh_target(&server).await, (3456, "deploy".to_owned()));
+}
+
+#[laravel::test]
+async fn http_only_server_does_not_need_secret(app: Application) {
+    seed_rbac().await.unwrap();
+
+    let owner = create!(User::factory() {
+        email: "owner@hermes.local",
+    })
+    .await
+    .unwrap();
+    owner.assign_role("owner").await.unwrap();
+
+    app.post("/servers")
+        .acting_as(&owner)
+        .json(json!({
+            "label": "Web Only",
+            "hostname": "web.example.com",
+            "provider": "sumopod",
+            "environment": "production",
+            "lifecycle_status": "active",
+            "timezone": "Asia/Jakarta",
+            "collector_type": "http_only",
+        }))
+        .await
+        .assert_redirect();
+
+    assert!(
+        Server::query()
+            .filter(Server::label.eq("Web Only"))
+            .first()
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[laravel::test]
+async fn owner_can_delete_server_only_with_matching_label(app: Application) {
+    seed_rbac().await.unwrap();
+
+    let owner = create!(User::factory() {
+        email: "owner@hermes.local",
+    })
+    .await
+    .unwrap();
+    owner.assign_role("owner").await.unwrap();
+
+    let operator = create!(User::factory() {
+        email: "operator@hermes.local",
+    })
+    .await
+    .unwrap();
+    operator.assign_role("operator").await.unwrap();
+
+    let server = create!(Server::factory() {
+        label: "Decommissioned",
+    })
+    .await
+    .unwrap();
+
+    create!(Endpoint {
+        server_id: server.id,
+        endpoint_type: "https",
+        host: "old.example.com",
+        port: 443,
+        path: "/",
+    })
+    .await
+    .unwrap();
+
+    app.delete(format!("/servers/{}", server.id))
+        .acting_as(&operator)
+        .json(json!({ "confirm_label": "Decommissioned" }))
+        .await
+        .assert_forbidden();
+
+    app.delete(format!("/servers/{}", server.id))
+        .acting_as(&owner)
+        .json(json!({ "confirm_label": "Wrong" }))
+        .await
+        .assert_invalid(&["confirm_label"]);
+
+    assert!(Server::find(server.id).await.unwrap().is_some());
+
+    app.delete(format!("/servers/{}", server.id))
+        .acting_as(&owner)
+        .json(json!({ "confirm_label": "Decommissioned" }))
+        .await
+        .assert_redirect();
+
+    assert!(Server::find(server.id).await.unwrap().is_none());
+    assert!(
+        Endpoint::query()
+            .filter(Endpoint::server_id.eq(server.id))
+            .first()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        AuditLog::query()
+            .filter(AuditLog::action.eq("server.deleted"))
+            .first()
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

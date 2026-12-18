@@ -138,8 +138,8 @@ sudo chmod 700 /home/jagaserver/.ssh
 # Generate key khusus mesin JagaServer (tanpa passphrase)
 sudo -u jagaserver ssh-keygen -t ed25519 -N "" -C "jagaserver-worker" -f /home/jagaserver/.ssh/id_ed25519_jagaserver
 
-# Daftarkan host key tiap server target (ganti port jika bukan 22)
-sudo -u jagaserver ssh-keyscan -p 22 -H IP_SERVER_TARGET >> /home/jagaserver/.ssh/known_hosts
+# Daftarkan host key tiap server target (SSH_PORT = port di form server, default 22)
+sudo -u jagaserver ssh-keyscan -p SSH_PORT -H IP_SERVER_TARGET >> /home/jagaserver/.ssh/known_hosts
 sudo chmod 600 /home/jagaserver/.ssh/known_hosts
 ```
 
