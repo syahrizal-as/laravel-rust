@@ -1,4 +1,4 @@
-use app::actions::{prune_old_probe_results, seed_rbac};
+use app::actions::{build_weekly_report, prune_old_probe_results, seed_rbac};
 use app::models::{CheckDefinition, MonitoringRun, ProbeResult, Server, ServerCheck, User};
 use app::probes::cloudflare;
 use laravel::http::client;
@@ -177,4 +177,25 @@ async fn retention_prune_deletes_results_older_than_30_days_and_keeps_recent(_ap
         .await
         .unwrap();
     assert_eq!(remaining.len(), 1);
+}
+
+#[laravel::test]
+async fn weekly_report_excludes_s3_collectors(_app: Application) {
+    create!(Server::factory() {
+        label: "Host Server",
+        collector_type: "ssh",
+    })
+    .await
+    .unwrap();
+    create!(Server::factory() {
+        label: "S3 Bucket",
+        collector_type: "s3",
+    })
+    .await
+    .unwrap();
+
+    let report = build_weekly_report().await.unwrap();
+    let labels: Vec<&str> = report.servers.iter().map(|row| row.label.as_str()).collect();
+
+    assert_eq!(labels, vec!["Host Server"]);
 }
