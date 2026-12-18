@@ -170,12 +170,12 @@ Jangan buka `3306`, `5432`, atau `6379` ke internet. Database tetap lewat SSH tu
 Di server JagaServer:
 
 ```bash
-sudo -u jagaserver ssh-keyscan -p 22 -H <NEW_SERVER_IP> >> /opt/jagaserver/.ssh/known_hosts
+sudo -u jagaserver ssh-keyscan -p <SSH_PORT> -H <NEW_SERVER_IP> >> /opt/jagaserver/.ssh/known_hosts
 sudo chown jagaserver:jagaserver /opt/jagaserver/.ssh/known_hosts
 sudo chmod 600 /opt/jagaserver/.ssh/known_hosts
 ```
 
-Kalau port SSH `3456`, ganti `-p 22` menjadi `-p 3456`.
+Ganti `<SSH_PORT>` dengan port SSH yang diisi di form server (default `22`, misalnya `3456`).
 
 ---
 

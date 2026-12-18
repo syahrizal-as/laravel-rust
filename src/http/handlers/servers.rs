@@ -17,6 +17,7 @@ use crate::models::{
     ProbeResult, Server, ServerCheck, ServerPolicy, User,
 };
 use crate::probes::s3::{parse_s3_config_str, validate_endpoint_hostname};
+use crate::probes::ssh::{DEFAULT_SSH_PORT, resolve_ssh_target};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +94,8 @@ pub struct NewServerInput {
     pub s3_config: Option<serde_json::Value>,
     #[validate(min_value(1), max_value(65535))]
     pub ssh_port: Option<i32>,
+    #[validate(regex(r"\A[a-z_][a-z0-9_-]{0,31}\z"))]
+    pub ssh_user: Option<String>,
     #[serde(default)]
     pub public_domains: Vec<String>,
     #[serde(default)]
@@ -121,10 +124,19 @@ pub struct UpdateServerInput {
     pub s3_config: Option<serde_json::Value>,
     #[validate(min_value(1), max_value(65535))]
     pub ssh_port: Option<i32>,
+    #[validate(regex(r"\A[a-z_][a-z0-9_-]{0,31}\z"))]
+    pub ssh_user: Option<String>,
     #[serde(default)]
     pub public_domains: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct DeleteServerInput {
+    #[validate(required)]
+    pub confirm_label: String,
 }
 
 pub async fn index(
@@ -200,7 +212,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
 
     let can_manage = user.has_permission("servers.manage").await?;
     let can_manage_maintenance = user.has_permission("maintenance.manage").await?;
-    let ssh_port = get_ssh_port_for_server(&server).await?;
+    let (ssh_port, ssh_user) = resolve_ssh_target(&server).await;
 
     let mut all_ips: Vec<String> = vec![server.hostname.clone()];
     if let Some(ref probe) = latest_ssh_probe {
@@ -283,6 +295,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
             domainSummaries => domain_summaries,
             ingestTokens => ingest_tokens,
             sshPort => ssh_port,
+            sshUser => ssh_user,
             ipGeo => ip_geo,
             canManage => can_manage,
             canManageMaintenance => can_manage_maintenance,
@@ -414,6 +427,11 @@ pub async fn store(
     if let Some(ref secret_ref) = input.secret_reference {
         reject_raw_secret(secret_ref)?;
     }
+    if input.collector_type == "ssh" && input.secret_reference.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        invalid!(
+            secret_reference => "Secret reference (file://) wajib diisi untuk collector SSH, atau pilih http_only bila server tidak dipantau lewat SSH."
+        );
+    }
 
     let s3_config = validate_s3_server_inputs(
         &input.collector_type,
@@ -440,8 +458,8 @@ pub async fn store(
     .await?;
 
     ensure_default_checks_for_server(&server).await?;
-    if let Some(port) = input.ssh_port {
-        set_ssh_port_for_server(&server, port).await?;
+    if server.collector_type == "ssh" {
+        set_ssh_target_for_server(&server, input.ssh_port, input.ssh_user.as_deref()).await?;
     }
 
     let mut audit_fields = serde_json::json!({
@@ -527,9 +545,9 @@ pub async fn update(
         sync_default_checks_for_collector(&server).await?;
     }
 
-    if let Some(port) = input.ssh_port {
+    if server.collector_type == "ssh" {
         ensure_default_checks_for_server(&server).await?;
-        set_ssh_port_for_server(&server, port).await?;
+        set_ssh_target_for_server(&server, input.ssh_port, input.ssh_user.as_deref()).await?;
     }
 
     let mut audit_fields = serde_json::json!({
@@ -556,6 +574,47 @@ pub async fn update(
 
     session.flash("status", format!("Server `{}` berhasil diperbarui.", server.label));
     Ok(Redirect::back())
+}
+
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    session: Session,
+    input: ValidRequest<DeleteServerInput>,
+) -> laravel::Result<Redirect> {
+    user.authorize(ServerPolicy::delete, &server).await?;
+
+    if input.confirm_label.trim() != server.label {
+        invalid!(confirm_label => "Ketik label server persis sama untuk konfirmasi penghapusan.");
+    }
+
+    let ip = input.request().ip().to_string();
+    let server_id = server.id;
+    let label = server.label.clone();
+    let audit_fields = serde_json::json!({
+        "label": server.label,
+        "hostname": server.hostname,
+        "collector_type": server.collector_type,
+        "lifecycle_status": server.lifecycle_status,
+    });
+
+    server.delete().await?;
+
+    AuditLog::record(
+        Some(user.id),
+        "server.deleted",
+        "server",
+        Some(server_id.to_string()),
+        Some(audit_fields),
+        Some(ip),
+    )
+    .await?;
+
+    session.flash(
+        "status",
+        format!("Server `{label}` beserta seluruh data monitoring-nya telah dihapus."),
+    );
+    Ok(redirect!(index))
 }
 
 fn validate_s3_server_inputs(
@@ -627,26 +686,35 @@ async fn find_check_by_code(server: &Server, code: &str) -> laravel::Result<Opti
         .await
 }
 
-async fn get_ssh_port_for_server(server: &Server) -> laravel::Result<i64> {
-    let port = find_check_by_code(server, "ssh_host_snapshot")
-        .await?
-        .and_then(|check| check.config.get("ssh_port").and_then(|v| v.as_i64()))
-        .unwrap_or(22);
-    Ok(port)
-}
+async fn set_ssh_target_for_server(server: &Server, port: Option<i32>, user: Option<&str>) -> laravel::Result<()> {
+    let Some(mut check) = find_check_by_code(server, "ssh_host_snapshot").await? else {
+        return Ok(());
+    };
 
-async fn set_ssh_port_for_server(server: &Server, port: i32) -> laravel::Result<()> {
-    if let Some(mut check) = find_check_by_code(server, "ssh_host_snapshot").await? {
-        let mut config = check.config.as_object().cloned().unwrap_or_default();
+    let mut config = check.config.as_object().cloned().unwrap_or_default();
+    if let Some(port) = port {
         config.insert("ssh_port".to_owned(), serde_json::json!(port));
-        update!(check {
-            config: serde_json::Value::Object(config),
-        })
-        .await?;
     }
+    match user.map(str::trim).filter(|u| !u.is_empty()) {
+        Some(user) => {
+            config.insert("ssh_user".to_owned(), serde_json::json!(user));
+        }
+        None => {
+            config.remove("ssh_user");
+        }
+    }
+    let effective_port = config
+        .get("ssh_port")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(i64::from(DEFAULT_SSH_PORT));
+    update!(check {
+        config: serde_json::Value::Object(config),
+    })
+    .await?;
+
     if let Some(mut tcp_check) = find_check_by_code(server, "tcp_reachability").await? {
         let mut config = tcp_check.config.as_object().cloned().unwrap_or_default();
-        config.insert("port".to_owned(), serde_json::json!(port));
+        config.insert("port".to_owned(), serde_json::json!(effective_port));
         update!(tcp_check {
             config: serde_json::Value::Object(config),
         })

@@ -103,6 +103,10 @@ impl ServerPolicy {
         user.has_permission("servers.manage").await
     }
 
+    pub async fn delete(user: &User, _server: &Server) -> laravel::Result<bool> {
+        user.has_permission("servers.manage").await
+    }
+
     pub async fn manage_maintenance(user: &User, _server: &Server) -> laravel::Result<bool> {
         user.has_permission("maintenance.manage").await
     }

@@ -28,6 +28,7 @@ pub fn routes(route: &mut Router) {
         route.get("/servers/{server}", servers::show);
         route.get("/servers/{server}/domains/{domain}", servers::show_domain);
         route.patch("/servers/{server}", servers::update);
+        route.delete("/servers/{server}", servers::destroy);
         route.post("/servers/{server}/endpoints", server_endpoints::store);
         route.patch(
             "/servers/{server}/endpoints/{endpoint}/toggle",

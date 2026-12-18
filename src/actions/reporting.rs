@@ -39,7 +39,12 @@ pub async fn build_weekly_report() -> laravel::Result<WeeklyReportPayload> {
     let window_start: laravel::time::Timestamp =
         (laravel::now() - laravel::time::SignedDuration::from_hours(24 * 7)).into();
 
-    let servers = Server::query().order_by(Server::label.asc()).get().await?;
+    // S3 buckets have no host metrics (RAM/disk/fail2ban), so they don't belong in the per-host weekly report.
+    let servers = Server::query()
+        .filter(Server::collector_type.ne("s3"))
+        .order_by(Server::label.asc())
+        .get()
+        .await?;
     let mut rows = Vec::with_capacity(servers.len());
 
     for server in servers {

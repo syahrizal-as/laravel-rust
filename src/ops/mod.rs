@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 
-use crate::access::resolve_ssh_target_params;
 use crate::models::{OpsExecution, Server};
-use crate::probes::ssh::resolve_secret_key_path;
+use crate::probes::ssh::{resolve_secret_key_path, resolve_ssh_target};
 use crate::sanitization::sanitize_probe_text;
 
 const OPS_HELPER_TIMEOUT_SECS: u64 = 125;
@@ -163,7 +162,7 @@ pub async fn run_sentinel_ops_raw_with_timeout(
             .to_owned()
     })?;
 
-    let (ssh_port, ssh_user) = resolve_ssh_target_params(server).await;
+    let (ssh_port, ssh_user) = resolve_ssh_target(server).await;
     let connect_timeout = Duration::from_secs(OPS_CONNECT_TIMEOUT_SECS);
     let effective_timeout = timeout_secs.max(OPS_HELPER_TIMEOUT_SECS);
     let exec_timeout = Duration::from_secs(effective_timeout);
