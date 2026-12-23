@@ -1,6 +1,6 @@
 # Pindah File ke Google Drive (`sentinel-transfer`)
 
-Helper untuk menjalankan `rclone move` dari server yang dipantau ke Google Drive melalui `sentinel-gateway`. JagaServer hanya mengirim id; path folder, remote, dan flag rclone diambil dari allowlist milik root di server.
+Helper untuk menjalankan `rclone move` dari server yang dipantau ke Google Drive melalui `sentinel-gateway`. Transfer hanya menyebut id. Folder dan remote berasal dari allowlist milik root di server, atau ditambahkan owner dari halaman web dalam batas `source_roots`.
 
 > `rclone move` **menghapus file di server** setelah file berhasil terkirim. Pastikan aplikasi tidak lagi membaca file itu dari disk.
 
@@ -12,25 +12,30 @@ Helper untuk menjalankan `rclone move` dari server yang dipantau ke Google Drive
 Hanya satu transfer yang bisa berjalan per server. Transfer tetap berjalan walau koneksi SSH atau halaman ditutup.
 
 ## Instalasi di Host Target
-1. Pasang `rclone` (dan `python3`), lalu buat remote Google Drive sebagai user pemilik file:
+1. Pasang rclone dan helper. `--allow-root` adalah folder induk yang isinya boleh dipilih owner dari halaman web, dan `--run-as` adalah user non-root pemilik filenya:
    ```bash
-   sudo -u <user> -H rclone config
+   sudo apt install -y git rclone
+   git clone --depth 1 https://github.com/syahrizal-as/laravel-rust /tmp/jagaserver-setup
+   sudo bash /tmp/jagaserver-setup/ops/transfer/install-target.sh --allow-root /var/www/html --run-as www-data
    ```
-2. Perbarui gateway dan pasang helper:
-   ```bash
-   sudo install -o root -g root -m 0755 ops/access/sentinel-gateway /usr/local/sbin/sentinel-gateway
-   sudo bash ops/transfer/install-target.sh
-   ```
-3. Sesuaikan `/etc/jagaserver/transfer-allowlist.json` (`0600`):
-   - `sources`: `id`, `path`, `run_as` (user yang boleh membaca dan menghapus file di folder itu), dan `remotes` yang diizinkan (kosong berarti semua).
-   - `remotes`: `id` dan `target`, misalnya `gdrive_panen:` atau `gdrive_panen:arsip/2025`.
-   - `file_lists` (opsional): file teks untuk `--files-from`. Isinya path relatif terhadap folder sumber, satu per baris.
-   - `rclone_config` (opsional): lokasi `rclone.conf` jika bukan di home `run_as`. User itu harus bisa membaca dan menulisnya, karena rclone memperbarui token di sana.
-4. Verifikasi dari worker JagaServer:
+   Installer juga memperbarui `sentinel-gateway` yang sudah terpasang dan menyimpan cadangannya. Jalankan lagi dengan `--allow-root` lain untuk menambah folder induk.
+2. Di halaman Pindah ke GDrive, owner menambahkan folder sumber dan akun Google Drive, lalu menekan **Validasi**. Cara membuat Client ID dan token ada di panduan pada halaman itu.
+3. Verifikasi dari worker JagaServer bila perlu:
    ```bash
    ssh -i <key> sentinel_ro@<host> "transfer list"
-   ssh -i <key> sentinel_ro@<host> "transfer status"
+   ssh -i <key> sentinel_ro@<host> "transfer remote-check <remote>"
    ```
+
+### Pengaturan lewat file
+`/etc/jagaserver/transfer-allowlist.json` (`0600`) tetap bisa diisi langsung, dan entri di sini tidak bisa diubah dari web. Contohnya ada di `transfer-allowlist.example.json`.
+- `source_roots`: `path` dan `run_as` untuk folder induk.
+- `sources`: `id`, `path`, `run_as`, dan `remotes` yang diizinkan (kosong berarti semua).
+- `remotes`: `id` dan `target`, misalnya `gdrive_panen:arsip/2025`, untuk remote yang sudah ada di `rclone.conf` milik `run_as`.
+- `file_lists` (opsional): file teks untuk `--files-from`. Isinya path relatif terhadap folder sumber, satu per baris.
+- `rclone_config` (opsional): lokasi `rclone.conf` jika bukan di home `run_as`.
+
+### Penyimpanan kredensial
+Client Secret dan token dari halaman web dikirim lewat stdin SSH dan disimpan di `/var/lib/jagaserver/transfer/managed.json` (`0600`, root). Keduanya tidak disimpan di database JagaServer. Selama rclone berjalan, salinannya ada di folder `0700` milik `run_as` di `/run`, lalu dihapus. Artinya proses lain milik user itu bisa membacanya selama transfer berjalan.
 
 Di sisi JagaServer, jalankan `migrate` dan `sentinel:seed-rbac` (menambah permission `transfers.run` untuk owner dan operator).
 

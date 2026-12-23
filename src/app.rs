@@ -12,6 +12,9 @@ pub fn configure() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
+        .with_errors(|errors, _| {
+            errors.dont_flash(["client_secret", "token"]);
+        })
         .with_routing(|routing, _| {
             routing
                 .web(routes::web::routes)

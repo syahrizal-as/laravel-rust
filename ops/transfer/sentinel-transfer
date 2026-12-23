@@ -1,8 +1,10 @@
 #!/usr/bin/python3 -I
 """/usr/local/sbin/sentinel-transfer (root:root 0755)
 
-Restricted rclone runner for JagaServer via sentinel-gateway. Callers only name
-ids from the root-owned allowlist; paths, remotes and flags never come from them.
+Restricted rclone runner for JagaServer via sentinel-gateway. Transfers only name
+ids; rclone flags never come from the caller. Folders and Google Drive remotes added
+from JagaServer are kept apart from the root-owned allowlist, and a folder is only
+accepted below one of its source_roots.
 """
 
 import datetime
@@ -15,16 +17,27 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 
 ALLOWLIST_FILE = os.environ.get("JAGA_TRANSFER_ALLOWLIST", "/etc/jagaserver/transfer-allowlist.json")
 STATE_DIR = os.environ.get("JAGA_TRANSFER_STATE_DIR", "/var/lib/jagaserver/transfer")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 LOCK_FILE = os.path.join(STATE_DIR, "lock")
+MANAGED_FILE = os.path.join(STATE_DIR, "managed.json")
+MANAGED_LOCK_FILE = os.path.join(STATE_DIR, "managed.lock")
 LOG_TAIL_BYTES = 7000
+MAX_INPUT_BYTES = 65536
+CHECK_TIMEOUT_SECS = 45
 
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 REMOTE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*:[^\x00-\x1f]*")
-USAGE = "Usage: sentinel-transfer {list|status|stop|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>}"
+REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
+CREDENTIAL_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
+USAGE = (
+    "Usage: sentinel-transfer {list|status|stop"
+    "|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>"
+    "|source-save|source-delete <id>|remote-save|remote-delete <id>|remote-check <id>}"
+)
 
 
 class Rejected(Exception):
@@ -40,7 +53,53 @@ def load_allowlist():
     if not os.path.isfile(ALLOWLIST_FILE):
         raise Rejected("transfer allowlist not configured on target host")
     with open(ALLOWLIST_FILE, encoding="utf-8") as f:
-        return json.load(f)
+        cfg = json.load(f)
+
+    managed = read_managed()
+    for section in ("sources", "remotes"):
+        cfg[section] = list(cfg.get(section) or [])
+    taken = {remote["id"] for remote in cfg["remotes"]}
+    for remote in managed["remotes"]:
+        if remote["id"] not in taken:
+            cfg["remotes"].append({**remote, "target": f"{remote['id']}:{remote['folder']}", "managed": True})
+    taken = {source["id"] for source in cfg["sources"]}
+    for source in managed["sources"]:
+        # Re-checked on every load, so narrowing source_roots or swapping in a symlink takes effect.
+        root = find_source_root(cfg, source["path"])
+        if source["id"] not in taken and root and os.path.realpath(source["path"]) == source["path"]:
+            cfg["sources"].append({**source, "run_as": root["run_as"], "managed": True})
+    return cfg
+
+
+def read_managed():
+    try:
+        with open(MANAGED_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"sources": [], "remotes": []}
+
+
+def update_managed(change):
+    os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
+    lock = os.open(MANAGED_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    managed = read_managed()
+    result = change(managed)
+    tmp = MANAGED_FILE + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(managed, f)
+    os.replace(tmp, MANAGED_FILE)
+    os.close(lock)
+    return result
+
+
+def find_source_root(cfg, path):
+    for root in cfg.get("source_roots") or []:
+        root_path = os.path.realpath(root["path"])
+        if root_path != "/" and root.get("run_as") not in (None, "", "root"):
+            if os.path.commonpath([root_path, path]) == root_path:
+                return root
+    return None
 
 
 def find_entry(cfg, section, entry_id):
@@ -130,6 +189,13 @@ def check_file_list(path):
                 raise Rejected("File list must not contain '..' path segments")
 
 
+def find_rclone(cfg):
+    rclone = cfg.get("rclone_bin") or shutil.which("rclone", path="/usr/local/bin:/usr/bin:/bin")
+    if not rclone or not os.access(rclone, os.X_OK):
+        raise Rejected("rclone is not installed on target host")
+    return rclone
+
+
 def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, mode):
     source = find_entry(cfg, "sources", source_id)
     remote = find_entry(cfg, "remotes", remote_id)
@@ -142,12 +208,9 @@ def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, m
     if not REMOTE_RE.fullmatch(remote["target"]):
         raise Rejected("Remote target must look like 'name:' or 'name:folder'")
 
-    rclone = cfg.get("rclone_bin") or shutil.which("rclone", path="/usr/local/bin:/usr/bin:/bin")
-    if not rclone or not os.access(rclone, os.X_OK):
-        raise Rejected("rclone is not installed on target host")
-
+    rclone = find_rclone(cfg)
     argv = [rclone, "move", path, remote["target"]]
-    if cfg.get("rclone_config"):
+    if cfg.get("rclone_config") and not remote.get("managed"):
         argv += ["--config", cfg["rclone_config"]]
 
     if file_list_id != "-":
@@ -169,7 +232,38 @@ def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, m
     argv += ["-v", "--stats=30s"]
     if mode == "dry-run":
         argv.append("--dry-run")
-    return argv, source.get("run_as")
+    return argv, source.get("run_as"), remote
+
+
+def look_up_user(name):
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        raise Rejected(f"run_as user does not exist: {name}") from None
+
+
+def write_rclone_config(remote, user):
+    """Give rclone a private copy it may refresh the access token in; the stored credentials stay root-only."""
+    is_root = os.geteuid() == 0
+    folder = tempfile.mkdtemp(prefix="jaga-transfer-", dir="/run" if is_root else None)
+    path = os.path.join(folder, "rclone.conf")
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(f"[{remote['id']}]\ntype = drive\nscope = drive\n")
+        for key in ("client_id", "client_secret", "token"):
+            f.write(f"{key} = {remote[key]}\n")
+    if is_root:
+        os.chown(path, user.pw_uid, user.pw_gid)
+        os.chown(folder, user.pw_uid, user.pw_gid)
+    return path
+
+
+def rclone_env(user):
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LC_ALL": "C.UTF-8",
+    }
 
 
 def drop_privileges_to(user):
@@ -199,17 +293,17 @@ def supervise(argv, user, state, ready_fd):
 
     signal.signal(signal.SIGTERM, on_stop)
 
-    env = {
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": user.pw_dir,
-        "USER": user.pw_name,
-        "LC_ALL": "C.UTF-8",
-    }
     with open(state["log_path"], "ab", buffering=0) as log:
         log.write(("$ " + " ".join(argv) + "\n").encode())
         try:
             proc = subprocess.Popen(
-                argv, env=env, cwd="/", stdin=devnull, stdout=log, stderr=log, preexec_fn=drop_privileges_to(user)
+                argv,
+                env=rclone_env(user),
+                cwd="/",
+                stdin=devnull,
+                stdout=log,
+                stderr=log,
+                preexec_fn=drop_privileges_to(user),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             state.update(status="failed", exit_code=127, finished_at=utc_now())
@@ -241,15 +335,12 @@ def start(args):
         if not ID_RE.fullmatch(value):
             raise Rejected("Ids may only contain letters, digits, '-' and '_'")
 
-    argv, run_as = build_command(
+    argv, run_as, remote = build_command(
         load_allowlist(), source_id, remote_id, file_list_id, parse_date(raw_from), parse_date(raw_to), mode
     )
     if not run_as:
         raise Rejected(f"Source {source_id} has no run_as user in the allowlist")
-    try:
-        user = pwd.getpwnam(run_as)
-    except KeyError:
-        raise Rejected(f"run_as user does not exist: {run_as}") from None
+    user = look_up_user(run_as)
 
     lock = try_lock()
     if lock is None:
@@ -268,12 +359,18 @@ def start(args):
     write_state(state)
     os.close(os.open(state["log_path"], os.O_CREAT | os.O_WRONLY, 0o640))
 
+    private_config = write_rclone_config(remote, user) if remote.get("managed") else None
+    if private_config:
+        argv += ["--config", private_config]
+
     ready_read, ready_write = os.pipe()
     if os.fork() == 0:
         try:
             os.close(ready_read)
             supervise(argv, user, state, ready_write)
         finally:
+            if private_config:
+                shutil.rmtree(os.path.dirname(private_config), ignore_errors=True)
             os._exit(0)
 
     os.close(ready_write)
@@ -292,26 +389,171 @@ def stop():
     reply({"ok": True, "run_id": state["run_id"], "status": "stopping"})
 
 
+def read_input():
+    raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+    if len(raw) > MAX_INPUT_BYTES:
+        raise Rejected("Input is too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise Rejected("Input must be a JSON object")
+    return {key: value.strip() for key, value in data.items() if isinstance(value, str)}
+
+
+def save_source():
+    path = os.path.realpath(read_input().get("path") or "/")
+    cfg = load_allowlist()
+    if not cfg.get("source_roots"):
+        raise Rejected("No source_roots in the allowlist, so folders cannot be added from JagaServer")
+    if not find_source_root(cfg, path):
+        allowed = ", ".join(root["path"] for root in cfg["source_roots"])
+        raise Rejected(f"Folder is outside the allowed source_roots: {allowed}")
+    if not os.path.isdir(path):
+        raise Rejected(f"Folder not found on this server: {path}")
+    if any(ord(char) < 32 for char in path):
+        raise Rejected("Folder path contains control characters")
+    if any(source["path"] == path for source in cfg["sources"]):
+        raise Rejected(f"Folder is already listed: {path}")
+
+    taken = {source["id"] for source in cfg["sources"]}
+    base = re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-")[-56:].strip("-") or "folder"
+    source_id, suffix = base, 2
+    while source_id in taken:
+        source_id, suffix = f"{base}-{suffix}", suffix + 1
+
+    update_managed(lambda managed: managed["sources"].append({"id": source_id, "path": path}))
+    reply({"ok": True, "id": source_id})
+
+
+def parse_token(raw):
+    try:
+        token = json.loads(raw)
+    except ValueError:
+        token = None
+    if not isinstance(token, dict) or not token.get("refresh_token"):
+        raise Rejected("Token must be the JSON printed by 'rclone authorize', including refresh_token")
+    return json.dumps(token, separators=(",", ":"))
+
+
+def save_remote():
+    data = read_input()
+    name, folder = data.get("name", ""), data.get("folder", "").strip("/")
+    if not REMOTE_NAME_RE.fullmatch(name):
+        raise Rejected("Remote name may only contain letters, digits, '-' and '_'")
+    if len(folder) > 255 or any(ord(char) < 32 for char in folder) or ".." in folder.split("/"):
+        raise Rejected("Destination folder is invalid")
+    if any(remote["id"] == name and not remote.get("managed") for remote in load_allowlist()["remotes"]):
+        raise Rejected(f"Remote {name} is defined in the allowlist on this server")
+
+    def change(managed):
+        existing = next((remote for remote in managed["remotes"] if remote["id"] == name), {})
+        remote = {"id": name, "folder": folder}
+        for key in ("client_id", "client_secret"):
+            remote[key] = data.get(key) or existing.get(key, "")
+            if not CREDENTIAL_RE.fullmatch(remote[key]):
+                raise Rejected(f"{key} is missing or contains invalid characters")
+        remote["token"] = parse_token(data["token"]) if data.get("token") else existing.get("token")
+        if not remote["token"]:
+            raise Rejected("Token is required for a new remote")
+        managed["remotes"] = [other for other in managed["remotes"] if other["id"] != name] + [remote]
+
+    update_managed(change)
+    reply({"ok": True, "id": name})
+
+
+def delete_managed(section, entry_id):
+    def change(managed):
+        kept = [entry for entry in managed[section] if entry["id"] != entry_id]
+        if len(kept) == len(managed[section]):
+            raise Rejected(f"Not added from JagaServer: {entry_id}")
+        managed[section] = kept
+
+    update_managed(change)
+    reply({"ok": True, "id": entry_id})
+
+
+def check_remote(remote_id):
+    cfg = load_allowlist()
+    remote = find_entry(cfg, "remotes", remote_id)
+    if not REMOTE_RE.fullmatch(remote["target"]):
+        raise Rejected("Remote target must look like 'name:' or 'name:folder'")
+    run_as = next(
+        (s["run_as"] for s in cfg["sources"] if s.get("run_as") and remote_id in (s.get("remotes") or [remote_id])),
+        "nobody" if remote.get("managed") else None,
+    )
+    if not run_as:
+        raise Rejected(f"No source uses remote {remote_id} yet")
+    user = look_up_user(run_as)
+    rclone = find_rclone(cfg)
+
+    private_config = write_rclone_config(remote, user) if remote.get("managed") else None
+    config = private_config or cfg.get("rclone_config")
+    root = remote["target"].split(":", 1)[0] + ":"
+
+    def run(*args):
+        return subprocess.run(
+            [rclone, *args, root, "--retries=1", "--low-level-retries=2", *(["--config", config] if config else [])],
+            env=rclone_env(user),
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=CHECK_TIMEOUT_SECS,
+            preexec_fn=drop_privileges_to(user),
+        )
+
+    try:
+        listing = run("lsd")
+        if listing.returncode != 0:
+            raise Rejected("rclone: " + listing.stderr.strip()[-600:])
+        about = run("about", "--json")
+    except subprocess.TimeoutExpired:
+        raise Rejected(f"rclone did not answer within {CHECK_TIMEOUT_SECS}s") from None
+    finally:
+        if private_config:
+            shutil.rmtree(os.path.dirname(private_config), ignore_errors=True)
+
+    # Some remotes have no quota, so its absence does not fail the check.
+    quota = json.loads(about.stdout) if about.returncode == 0 else {}
+    reply({"ok": True, "id": remote_id, "total": quota.get("total"), "free": quota.get("free")})
+
+
 def list_allowlist():
     cfg = load_allowlist()
 
     def pick(section, keys):
-        return [{k: entry.get(k) for k in keys} for entry in cfg.get(section) or []]
+        return [
+            {**{k: entry.get(k) for k in keys}, "managed": bool(entry.get("managed"))} for entry in cfg.get(section) or []
+        ]
 
     reply({
         "ok": True,
         "sources": [{**s, "remotes": s["remotes"] or []} for s in pick("sources", ("id", "path", "remotes"))],
-        "remotes": pick("remotes", ("id", "target")),
+        "remotes": pick("remotes", ("id", "target", "client_id")),
         "file_lists": pick("file_lists", ("id", "path")),
+        "source_roots": [root["path"] for root in cfg.get("source_roots") or []],
     })
 
 
 def main():
     action, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    plain = {
+        "list": list_allowlist,
+        "status": lambda: reply(describe(current_state())),
+        "stop": stop,
+        "source-save": save_source,
+        "remote-save": save_remote,
+    }
+    by_id = {
+        "source-delete": lambda entry_id: delete_managed("sources", entry_id),
+        "remote-delete": lambda entry_id: delete_managed("remotes", entry_id),
+        "remote-check": check_remote,
+    }
     if action == "start":
         start(args)
-    elif action in ("list", "status", "stop") and not args:
-        {"list": list_allowlist, "status": lambda: reply(describe(current_state())), "stop": stop}[action]()
+    elif action in plain and not args:
+        plain[action]()
+    elif action in by_id and len(args) == 1 and ID_RE.fullmatch(args[0]):
+        by_id[action](args[0])
     else:
         reply({"ok": False, "error": USAGE}, 65)
 

@@ -119,7 +119,7 @@ assert_fail_65_no_call "access reset"
 echo "PASS [unknown commands rejected]"
 
 # 9. transfer commands
-for action in list status stop; do
+for action in list status stop source-save remote-save "source-delete panen" "remote-delete gdrive" "remote-check gdrive"; do
     run_gw "transfer $action" >/dev/null
     assert_last_call "sentinel-transfer:$action"
 done
@@ -132,6 +132,9 @@ assert_fail_65_no_call "transfer start panen gdrive_panen - - move"
 assert_fail_65_no_call "transfer start /etc gdrive_panen - - - move"
 assert_fail_65_no_call "transfer start panen gdrive_panen - - - move extra"
 assert_fail_65_no_call "transfer stop now"
+assert_fail_65_no_call "transfer remote-save extra"
+assert_fail_65_no_call "transfer remote-delete ../etc"
+assert_fail_65_no_call "transfer remote-check gdrive extra"
 echo "PASS [transfer invalid args rejected with 65]"
 
 echo "All sentinel-gateway tests passed."

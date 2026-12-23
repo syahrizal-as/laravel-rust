@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Server, TransferRun};
 use crate::notifications;
-use crate::ops::{run_sentinel_ops_raw, sanitize_ops_output};
+use crate::ops::{run_sentinel_ops_raw, run_sentinel_ops_raw_with_input, sanitize_ops_output, validate_ops_identifier};
 use crate::sanitization::sanitize_probe_text;
 
 pub const CHANGE_REQUEST_KIND: &str = "transfer.move";
@@ -17,12 +17,19 @@ pub struct TransferSource {
     /// Remote ids this source may be sent to; empty means any allowlisted remote.
     #[serde(default)]
     pub remotes: Vec<String>,
+    /// Added from JagaServer rather than the host's allowlist, so it can be removed here too.
+    #[serde(default)]
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferRemote {
     pub id: String,
     pub target: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +46,28 @@ pub struct TransferCatalog {
     pub remotes: Vec<TransferRemote>,
     #[serde(default)]
     pub file_lists: Vec<TransferFileList>,
+    #[serde(default)]
+    pub source_roots: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct RemoteSettings<'a> {
+    pub name: &'a str,
+    pub folder: &'a str,
+    pub client_id: &'a str,
+    pub client_secret: &'a str,
+    pub token: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SavedEntry {
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RemoteQuota {
+    pub total: Option<i64>,
+    pub free: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +215,37 @@ pub fn parse_helper_reply<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T
 
 pub async fn list_catalog(server: &Server) -> Result<TransferCatalog, String> {
     call_helper(server, "transfer list").await
+}
+
+async fn send_to_helper(server: &Server, command: &str, body: &impl Serialize) -> Result<SavedEntry, String> {
+    let body = serde_json::to_string(body).map_err(|err| err.to_string())?;
+    let raw = run_sentinel_ops_raw_with_input(server, command, &body).await?;
+    parse_helper_reply(&raw)
+}
+
+pub async fn save_source(server: &Server, path: &str) -> Result<SavedEntry, String> {
+    send_to_helper(server, "transfer source-save", &serde_json::json!({ "path": path })).await
+}
+
+pub async fn delete_source(server: &Server, source_id: &str) -> Result<SavedEntry, String> {
+    let id = validate_ops_identifier(source_id)?;
+    call_helper(server, &format!("transfer source-delete {id}")).await
+}
+
+pub async fn save_remote(server: &Server, settings: &RemoteSettings<'_>) -> Result<SavedEntry, String> {
+    send_to_helper(server, "transfer remote-save", settings).await
+}
+
+pub async fn delete_remote(server: &Server, remote_id: &str) -> Result<SavedEntry, String> {
+    let id = validate_ops_identifier(remote_id)?;
+    call_helper(server, &format!("transfer remote-delete {id}")).await
+}
+
+pub async fn check_remote(server: &Server, remote_id: &str) -> Result<RemoteQuota, String> {
+    let id = validate_ops_identifier(remote_id)?;
+    call_helper(server, &format!("transfer remote-check {id}"))
+        .await
+        .map_err(|err| sanitize_ops_output(&err))
 }
 
 pub async fn stop_transfer(server: &Server) -> Result<HostTransfer, String> {

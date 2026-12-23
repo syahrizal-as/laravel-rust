@@ -171,3 +171,54 @@ async fn transfer_routes_require_permission_and_confirmation(app: Application) {
         .await
         .assert_invalid(&["mode"]);
 }
+
+#[laravel::test]
+async fn transfer_settings_are_owner_only_and_keep_secrets_out_of_the_session(app: Application) {
+    seed_rbac().await.unwrap();
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    let operator = create!(User::factory() {
+        email: "operator@hermes.local"
+    })
+    .await
+    .unwrap();
+    operator.assign_role("operator").await.unwrap();
+    let owner = create!(User::factory() {
+        email: "owner@hermes.local"
+    })
+    .await
+    .unwrap();
+    owner.assign_role("owner").await.unwrap();
+
+    let page = format!("/servers/{}/transfers", server.id);
+    let source = json!({ "path": "/var/www/html" });
+    let remote = json!({ "name": "gdrive" });
+    let bad_name = json!({ "name": "nama salah", "client_id": "id", "client_secret": "s3cret", "token": "t0ken" });
+
+    for (url, body) in [("sources", &source), ("remotes", &remote)] {
+        let url = format!("{page}/{url}");
+        app.post(&url).acting_as(&operator).json(body).await.assert_status(403);
+        app.delete(format!("{url}/satu"))
+            .acting_as(&operator)
+            .await
+            .assert_status(403);
+    }
+    app.get(format!("{page}/remotes/satu"))
+        .acting_as(&operator)
+        .await
+        .assert_status(403);
+
+    app.post(format!("{page}/sources"))
+        .acting_as(&owner)
+        .json(json!({ "path": "var/www" }))
+        .await
+        .assert_invalid(&["path"]);
+    app.post(format!("{page}/remotes"))
+        .acting_as(&owner)
+        .from(&page)
+        .form(&bad_name)
+        .await
+        .assert_invalid(&["name"])
+        .assert_session_has_input("client_id", "id")
+        .assert_session_missing_input("client_secret")
+        .assert_session_missing_input("token");
+}

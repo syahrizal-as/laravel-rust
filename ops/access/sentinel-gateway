@@ -68,8 +68,16 @@ case "$cmd" in
         fi
         exec sudo -n /usr/local/sbin/sentinel-ops run "$app" "$op"
         ;;
-    "transfer list"|"transfer status"|"transfer stop")
+    "transfer list"|"transfer status"|"transfer stop"|"transfer source-save"|"transfer remote-save")
         exec sudo -n /usr/local/sbin/sentinel-transfer "${cmd#transfer }"
+        ;;
+    "transfer source-delete "*|"transfer remote-delete "*|"transfer remote-check "*)
+        read -r _ action id extra <<<"$cmd"
+        if [[ ! "${id:-}" =~ ^[A-Za-z0-9_-]+$ || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: transfer <source-delete|remote-delete|remote-check> <id>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-transfer "$action" "$id"
         ;;
     "transfer start "*)
         read -r _ _ source remote list from to mode extra <<<"$cmd"

@@ -53,6 +53,13 @@ export interface ServerItem {
     updated_at: string;
 }
 
+export interface TransferCatalog {
+    sources: { id: string; path: string; remotes: string[]; managed: boolean }[];
+    remotes: { id: string; target: string; client_id: string | null; managed: boolean }[];
+    file_lists: { id: string; path: string }[];
+    source_roots: string[];
+}
+
 export interface EndpointItem {
     id: number;
     server_id: number;
