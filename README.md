@@ -17,6 +17,7 @@
 - **Notifikasi Telegram Idempotent**: Pengiriman alert dan recovery ke Telegram melalui queue worker.
 - **Dashboard, Laporan & User CRUD**: Ringkasan armada, IP SSH, proses terberat, dan query DB aktif di `/dashboard`, laporan mingguan 7 hari dengan KPI & grafik di `/reports/weekly`, audit log (`/audit-logs`), serta **User CRUD**, RBAC, dan menu dinamis (`/access-control` dengan role `owner`, `operator`, `viewer`).
 - **Health Endpoints**: `/health/live`, `/health/ready`, dan `/health/deep`.
+- **Pindah File ke Google Drive**: Menjalankan `rclone move` di server target lewat allowlist, dengan Dry-Run wajib, approval owner, tombol Stop, dan live log. Lihat [ops/transfer/README.md](ops/transfer/README.md).
 
 ---
 

@@ -46,7 +46,7 @@ async fn enforce_ops_rate_limit(user_id: i64) -> laravel::Result<()> {
     Ok(())
 }
 
-fn generate_nonce() -> String {
+pub(crate) fn generate_nonce() -> String {
     let mut bytes = [0u8; 24];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
         let _ = f.read_exact(&mut bytes);

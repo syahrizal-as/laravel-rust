@@ -205,10 +205,7 @@ pub async fn run_sentinel_ops_raw_with_timeout(
     if stdout.contains("Command not permitted by sentinel-gateway")
         || stderr.contains("Command not permitted by sentinel-gateway")
     {
-        return Err(
-            "Host belum mendukung perintah ops (sentinel-gateway perlu diperbarui dengan case ops list/run)."
-                .to_owned(),
-        );
+        return Err("Host belum mendukung perintah ini (sentinel-gateway di host perlu diperbarui).".to_owned());
     }
 
     if !stdout.is_empty() && stdout.starts_with('{') {

@@ -3,6 +3,7 @@ mod inspire;
 mod logs;
 mod monitor;
 mod rbac;
+mod transfers;
 
 use laravel::schedule::{self, Schedule};
 
@@ -16,6 +17,8 @@ fn schedule(schedule: &mut Schedule) {
     schedule.command("retention:prune").daily().without_overlapping();
 
     schedule.command("access:expire").every_minute().without_overlapping();
+
+    schedule.command("transfers:sync").every_minute().without_overlapping();
 
     schedule.command("logs:prune").hourly().without_overlapping();
     schedule.command("events:prune").hourly().without_overlapping();

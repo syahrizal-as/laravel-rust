@@ -68,6 +68,18 @@ case "$cmd" in
         fi
         exec sudo -n /usr/local/sbin/sentinel-ops run "$app" "$op"
         ;;
+    "transfer list"|"transfer status"|"transfer stop")
+        exec sudo -n /usr/local/sbin/sentinel-transfer "${cmd#transfer }"
+        ;;
+    "transfer start "*)
+        read -r _ _ source remote list from to mode extra <<<"$cmd"
+        if [[ ! "${source:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${remote:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${list:-}" =~ ^[A-Za-z0-9_-]+$ \
+            || ! "${from:-}" =~ ^[0-9-]+$ || ! "${to:-}" =~ ^[0-9-]+$ || ! "${mode:-}" =~ ^(dry-run|move)$ || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: transfer start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-transfer start "$source" "$remote" "$list" "$from" "$to" "$mode"
+        ;;
     *)
         echo '{"ok":false,"error":"Command not permitted by sentinel-gateway"}'
         exit 65
