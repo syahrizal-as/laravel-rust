@@ -1,7 +1,7 @@
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
 
-use crate::jobs::RunProbeJob;
+use crate::jobs::{RunProbeJob, ScanServerPortsJob};
 use crate::models::{CheckDefinition, MonitoringRun, Server, ServerCheck};
 use crate::rules::seed_rule_policies;
 
@@ -47,6 +47,11 @@ pub async fn dispatch_monitoring_run(
     }
 
     let servers = query.get().await?;
+    let port_scan_server_ids: Vec<i64> = servers
+        .iter()
+        .filter(|server| server.collector_type != "s3")
+        .map(|server| server.id)
+        .collect();
     let mut jobs_to_dispatch = Vec::new();
 
     for server in servers {
@@ -84,6 +89,10 @@ pub async fn dispatch_monitoring_run(
         }
         .dispatch()
         .await?;
+    }
+
+    for server_id in port_scan_server_ids {
+        ScanServerPortsJob { server_id }.dispatch().await?;
     }
 
     if expected_jobs == 0 {
