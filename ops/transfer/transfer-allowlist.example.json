@@ -1,0 +1,12 @@
+{
+    "sources": [
+        {
+            "id": "panen",
+            "path": "/var/www/html/contoh/fileDocuments/panen",
+            "run_as": "www-data",
+            "remotes": ["gdrive_panen"]
+        }
+    ],
+    "remotes": [{ "id": "gdrive_panen", "target": "gdrive_panen:" }],
+    "file_lists": [{ "id": "panen_2025_remaining", "path": "/etc/jagaserver/file-lists/panen_2025_remaining.txt" }]
+}

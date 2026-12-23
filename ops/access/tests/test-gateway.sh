@@ -21,7 +21,7 @@ if [[ "${1:-}" == "-n" ]]; then
 fi
 target="${1:-}"
 shift || true
-if [[ "$target" != "/usr/local/sbin/sentinel-access" && "$target" != "/usr/local/sbin/sentinel-ops" ]]; then
+if [[ "$target" != "/usr/local/sbin/sentinel-access" && "$target" != "/usr/local/sbin/sentinel-ops" && "$target" != "/usr/local/sbin/sentinel-transfer" ]]; then
     echo "unexpected target: $target" >&2
     exit 99
 fi
@@ -118,4 +118,20 @@ echo "PASS [ops invalid args rejected with 65]"
 assert_fail_65_no_call "access reset"
 echo "PASS [unknown commands rejected]"
 
-echo "All sentinel-gateway tests passed (6/6)."
+# 9. transfer commands
+for action in list status stop; do
+    run_gw "transfer $action" >/dev/null
+    assert_last_call "sentinel-transfer:$action"
+done
+run_gw "transfer start panen gdrive_panen - 2025-01-01 2025-01-31 dry-run" >/dev/null
+assert_last_call "sentinel-transfer:start panen gdrive_panen - 2025-01-01 2025-01-31 dry-run"
+echo "PASS [transfer commands]"
+
+assert_fail_65_no_call "transfer start panen gdrive_panen - - - sync"
+assert_fail_65_no_call "transfer start panen gdrive_panen - - move"
+assert_fail_65_no_call "transfer start /etc gdrive_panen - - - move"
+assert_fail_65_no_call "transfer start panen gdrive_panen - - - move extra"
+assert_fail_65_no_call "transfer stop now"
+echo "PASS [transfer invalid args rejected with 65]"
+
+echo "All sentinel-gateway tests passed."

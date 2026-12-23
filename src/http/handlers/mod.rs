@@ -16,4 +16,5 @@ pub mod server_endpoints;
 pub mod server_maintenance;
 pub mod server_probes;
 pub mod servers;
+pub mod transfers;
 pub mod welcome;

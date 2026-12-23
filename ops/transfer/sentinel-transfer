@@ -1,0 +1,326 @@
+#!/usr/bin/python3 -I
+"""/usr/local/sbin/sentinel-transfer (root:root 0755)
+
+Restricted rclone runner for JagaServer via sentinel-gateway. Callers only name
+ids from the root-owned allowlist; paths, remotes and flags never come from them.
+"""
+
+import datetime
+import fcntl
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+
+ALLOWLIST_FILE = os.environ.get("JAGA_TRANSFER_ALLOWLIST", "/etc/jagaserver/transfer-allowlist.json")
+STATE_DIR = os.environ.get("JAGA_TRANSFER_STATE_DIR", "/var/lib/jagaserver/transfer")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+LOCK_FILE = os.path.join(STATE_DIR, "lock")
+LOG_TAIL_BYTES = 7000
+
+ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+REMOTE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*:[^\x00-\x1f]*")
+USAGE = "Usage: sentinel-transfer {list|status|stop|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>}"
+
+
+class Rejected(Exception):
+    pass
+
+
+def reply(payload, code=0):
+    print(json.dumps(payload, separators=(",", ":")), flush=True)
+    sys.exit(code)
+
+
+def load_allowlist():
+    if not os.path.isfile(ALLOWLIST_FILE):
+        raise Rejected("transfer allowlist not configured on target host")
+    with open(ALLOWLIST_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def find_entry(cfg, section, entry_id):
+    for entry in cfg.get(section) or []:
+        if entry.get("id") == entry_id:
+            return entry
+    raise Rejected(f"Id not in allowlist {section}: {entry_id}")
+
+
+def read_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def write_state(state):
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE_FILE)
+
+
+def try_lock():
+    """The supervisor holds this lock for the whole run, so a free lock means nothing is running."""
+    os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
+    fd = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def log_tail(path):
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - LOG_TAIL_BYTES))
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    if size > LOG_TAIL_BYTES:
+        text = text.split("\n", 1)[-1]
+    return text
+
+
+def describe(state):
+    if state is None:
+        return {"ok": True, "status": "idle"}
+    fields = ("run_id", "mode", "status", "exit_code", "log_path", "started_at", "finished_at")
+    return {"ok": True, **{k: state.get(k) for k in fields}, "log": log_tail(state["log_path"])}
+
+
+def current_state():
+    lock = try_lock()
+    state = read_state()
+    if lock is not None:
+        if state and state["status"] == "running":
+            state.update(status="interrupted", finished_at=utc_now())
+            write_state(state)
+        os.close(lock)
+    return state
+
+
+def parse_date(raw):
+    if raw == "-":
+        return None
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+            return datetime.date.fromisoformat(raw)
+    except ValueError:
+        pass
+    raise Rejected("Dates must be valid YYYY-MM-DD")
+
+
+def check_file_list(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if ".." in line.strip().split("/"):
+                raise Rejected("File list must not contain '..' path segments")
+
+
+def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, mode):
+    source = find_entry(cfg, "sources", source_id)
+    remote = find_entry(cfg, "remotes", remote_id)
+
+    path = source["path"]
+    if not os.path.isabs(path) or os.path.normpath(path) == "/" or not os.path.isdir(path):
+        raise Rejected(f"Source folder is invalid or missing: {path}")
+    if source.get("remotes") and remote_id not in source["remotes"]:
+        raise Rejected(f"Remote {remote_id} is not allowed for source {source_id}")
+    if not REMOTE_RE.fullmatch(remote["target"]):
+        raise Rejected("Remote target must look like 'name:' or 'name:folder'")
+
+    rclone = cfg.get("rclone_bin") or shutil.which("rclone", path="/usr/local/bin:/usr/bin:/bin")
+    if not rclone or not os.access(rclone, os.X_OK):
+        raise Rejected("rclone is not installed on target host")
+
+    argv = [rclone, "move", path, remote["target"]]
+    if cfg.get("rclone_config"):
+        argv += ["--config", cfg["rclone_config"]]
+
+    if file_list_id != "-":
+        # rclone refuses --files-from combined with any other filter.
+        if date_from or date_to:
+            raise Rejected("A file list cannot be combined with a date range")
+        file_list = find_entry(cfg, "file_lists", file_list_id)["path"]
+        if not os.path.isfile(file_list):
+            raise Rejected(f"File list is missing: {file_list}")
+        check_file_list(file_list)
+        argv += ["--files-from", file_list]
+    if date_from and date_to and date_from > date_to:
+        raise Rejected("Start date is after end date")
+    if date_from:
+        argv += ["--max-age", date_from.isoformat()]
+    if date_to:
+        argv += ["--min-age", (date_to + datetime.timedelta(days=1)).isoformat()]
+
+    argv += ["-v", "--stats=30s"]
+    if mode == "dry-run":
+        argv.append("--dry-run")
+    return argv, source.get("run_as")
+
+
+def drop_privileges_to(user):
+    def apply():
+        if os.geteuid() == 0:
+            os.initgroups(user.pw_name, user.pw_gid)
+            os.setgid(user.pw_gid)
+            os.setuid(user.pw_uid)
+
+    return apply
+
+
+def supervise(argv, user, state, ready_fd):
+    os.setsid()
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(devnull, fd)
+
+    proc = None
+    stop_requested = False
+
+    def on_stop(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+        if proc is not None:
+            proc.terminate()
+
+    signal.signal(signal.SIGTERM, on_stop)
+
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LC_ALL": "C.UTF-8",
+    }
+    with open(state["log_path"], "ab", buffering=0) as log:
+        log.write(("$ " + " ".join(argv) + "\n").encode())
+        try:
+            proc = subprocess.Popen(
+                argv, env=env, cwd="/", stdin=devnull, stdout=log, stderr=log, preexec_fn=drop_privileges_to(user)
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            state.update(status="failed", exit_code=127, finished_at=utc_now())
+            write_state(state)
+            os.write(ready_fd, f"Could not start rclone: {exc}".encode())
+            return
+
+        state["supervisor_pid"] = os.getpid()
+        write_state(state)
+        os.close(ready_fd)
+        exit_code = proc.wait()
+
+        if exit_code == 0:
+            status = "ok"
+        elif stop_requested:
+            status = "stopped"
+            log.write(b"-- stopped by JagaServer --\n")
+        else:
+            status = "failed"
+    state.update(status=status, exit_code=exit_code, finished_at=utc_now())
+    write_state(state)
+
+
+def start(args):
+    if len(args) != 6 or args[5] not in ("dry-run", "move"):
+        raise Rejected(USAGE)
+    source_id, remote_id, file_list_id, raw_from, raw_to, mode = args
+    for value in (source_id, remote_id, file_list_id):
+        if not ID_RE.fullmatch(value):
+            raise Rejected("Ids may only contain letters, digits, '-' and '_'")
+
+    argv, run_as = build_command(
+        load_allowlist(), source_id, remote_id, file_list_id, parse_date(raw_from), parse_date(raw_to), mode
+    )
+    if not run_as:
+        raise Rejected(f"Source {source_id} has no run_as user in the allowlist")
+    try:
+        user = pwd.getpwnam(run_as)
+    except KeyError:
+        raise Rejected(f"run_as user does not exist: {run_as}") from None
+
+    lock = try_lock()
+    if lock is None:
+        raise Rejected("Another transfer is still running on this host")
+
+    run_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    state = {
+        "run_id": run_id,
+        "mode": mode,
+        "status": "running",
+        "exit_code": None,
+        "log_path": os.path.join(STATE_DIR, f"{run_id}.log"),
+        "started_at": utc_now(),
+        "finished_at": None,
+    }
+    write_state(state)
+    os.close(os.open(state["log_path"], os.O_CREAT | os.O_WRONLY, 0o640))
+
+    ready_read, ready_write = os.pipe()
+    if os.fork() == 0:
+        try:
+            os.close(ready_read)
+            supervise(argv, user, state, ready_write)
+        finally:
+            os._exit(0)
+
+    os.close(ready_write)
+    with os.fdopen(ready_read) as ready:
+        error = ready.read()
+    if error:
+        raise Rejected(error)
+    reply(describe(read_state()))
+
+
+def stop():
+    state = current_state()
+    if not state or state["status"] != "running" or "supervisor_pid" not in state:
+        raise Rejected("No transfer is running")
+    os.kill(state["supervisor_pid"], signal.SIGTERM)
+    reply({"ok": True, "run_id": state["run_id"], "status": "stopping"})
+
+
+def list_allowlist():
+    cfg = load_allowlist()
+
+    def pick(section, keys):
+        return [{k: entry.get(k) for k in keys} for entry in cfg.get(section) or []]
+
+    reply({
+        "ok": True,
+        "sources": [{**s, "remotes": s["remotes"] or []} for s in pick("sources", ("id", "path", "remotes"))],
+        "remotes": pick("remotes", ("id", "target")),
+        "file_lists": pick("file_lists", ("id", "path")),
+    })
+
+
+def main():
+    action, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    if action == "start":
+        start(args)
+    elif action in ("list", "status", "stop") and not args:
+        {"list": list_allowlist, "status": lambda: reply(describe(current_state())), "stop": stop}[action]()
+    else:
+        reply({"ok": False, "error": USAGE}, 65)
+
+
+if __name__ == "__main__":
+    os.umask(0o027)
+    try:
+        main()
+    except Rejected as exc:
+        reply({"ok": False, "error": str(exc)}, 2)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        reply({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 1)

@@ -7,6 +7,7 @@ use laravel::time::SignedDuration;
 use crate::access::{ACCESS_LOCKED_SETTING_KEY, port_purpose, run_sentinel_access, ttl_seconds};
 use crate::models::{AccessEvent, AccessRule, AuditLog, ChangeRequest, Server};
 use crate::notifications;
+use crate::transfers::{CHANGE_REQUEST_KIND, TransferPlan, start_transfer};
 
 /// Expire active access rules whose TTL has elapsed and revoke them on target hosts.
 #[command("access:expire")]
@@ -398,6 +399,38 @@ pub async fn apply_approved_change_request(cr: &mut ChangeRequest) -> laravel::R
                     false,
                     format!("❌ Approved tetapi {op} gagal: {app_id} di {}\n{snippet}", server.label),
                 ))
+            }
+        }
+        CHANGE_REQUEST_KIND => {
+            let Some(server) = server else {
+                return Ok((false, "Server tidak ditemukan".to_owned()));
+            };
+            let plan: TransferPlan = serde_json::from_value(cr.payload.clone())?;
+            match start_transfer(&server, cr.requested_by, &plan, "move").await? {
+                Ok(run) => {
+                    AuditLog::record(
+                        cr.requested_by,
+                        "transfer.started",
+                        "transfer_run",
+                        Some(run.id.to_string()),
+                        Some(serde_json::json!({
+                            "server_id": server.id,
+                            "mode": run.mode,
+                            "plan": plan,
+                            "change_request_id": cr.id,
+                        })),
+                        Some(cr.requester_ip.clone()),
+                    )
+                    .await?;
+                    Ok((
+                        true,
+                        format!(
+                            "✅ Approved, pindah file dimulai di {}: {} → {}",
+                            server.label, plan.source_path, plan.remote_target
+                        ),
+                    ))
+                }
+                Err(err) => Ok((false, format!("❌ Approved tetapi pindah file gagal dimulai: {err}"))),
             }
         }
         other => Ok((false, format!("Unsupported change_request kind: {other}"))),
