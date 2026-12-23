@@ -71,6 +71,7 @@ Proses monitoring berjalan terpisah dari web server agar satu server target yang
 flowchart TD
     S["Scheduler: monitor:dispatch (tiap 5 menit, without_overlapping)"] --> A["actions::dispatch_monitoring_run"]
     A --> B["Ambil Server aktif (skip lifecycle = retired)"]
+    B --> PS["Queue Worker: ScanServerPortsJob (cek port dari JagaServer → server_ports)"]
     B --> C["Buat MonitoringRun & dispatch RunProbeJob per ServerCheck"]
     C --> D["Queue Worker: RunProbeJob::handle"]
     D --> E{"Sudah ada ProbeResult untuk window ini?"}

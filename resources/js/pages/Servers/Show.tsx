@@ -2,9 +2,10 @@ import { Link, router, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 import { IpGeoBadge, type IpGeoMap } from '../../components/IpGeoBadge';
 import { defaultS3Config, S3ConfigFields } from '../../components/S3ConfigFields';
+import { type PortListener, ServerPortsPanel } from '../../components/ServerPortsPanel';
 import { AreaTrendChart, GaugeRing, LiveRefreshBar } from '../../components/TelemetryCharts';
 import AppLayout from '../../layouts/AppLayout';
-import type { AlertItem, EndpointItem, MaintenanceWindowItem, S3Config, ServerItem } from '../../types';
+import type { AlertItem, EndpointItem, MaintenanceWindowItem, S3Config, ServerItem, ServerPortItem } from '../../types';
 
 interface ProbeResultItem {
     id: number;
@@ -30,6 +31,7 @@ interface ProbeResultItem {
             accepted_sources: string[];
         } | null;
         firewall?: { active: boolean; default_incoming: string; exposed_db_ports: number[] } | null;
+        listeners?: PortListener[];
         domains?: { domain: string; enabled: boolean; source: string }[];
         top_processes?: { pid: number; user: string; command: string; cpu_percent: number; mem_percent: number }[];
         db_processes?: {
@@ -77,6 +79,7 @@ interface IngestTokenSummary {
 interface ServerShowProps {
     server: ServerItem;
     endpoints: EndpointItem[];
+    serverPorts?: ServerPortItem[];
     maintenanceWindows: MaintenanceWindowItem[];
     recentProbes: ProbeResultItem[];
     latestSshProbe: ProbeResultItem | null;
@@ -155,6 +158,7 @@ const TAB_DESCRIPTIONS: Record<TabKey, string> = {
 export default function ServerShow({
     server,
     endpoints,
+    serverPorts = [],
     maintenanceWindows,
     recentProbes,
     latestSshProbe,
@@ -907,6 +911,14 @@ export default function ServerShow({
                                 </section>
                             )}
                         </div>
+
+                        {!isS3Server && (
+                            <ServerPortsPanel
+                                ports={serverPorts}
+                                listeners={latestSshProbe?.metrics.listeners}
+                                sshPort={sshPort}
+                            />
+                        )}
 
                         {services.length > 0 && (
                             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 dark:shadow-none">
