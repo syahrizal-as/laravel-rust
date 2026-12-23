@@ -1,13 +1,10 @@
 import { Link, router } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DateRangePicker } from '../../components/DateRangePicker';
+import { TransferGuide } from '../../components/TransferGuide';
+import { TransferSettings } from '../../components/TransferSettings';
 import AppLayout from '../../layouts/AppLayout';
-import type { ServerItem } from '../../types';
-
-interface TransferCatalog {
-    sources: { id: string; path: string; remotes: string[] }[];
-    remotes: { id: string; target: string }[];
-    file_lists: { id: string; path: string }[];
-}
+import type { ServerItem, TransferCatalog } from '../../types';
 
 interface HostTransfer {
     status: string;
@@ -40,6 +37,7 @@ interface TransfersProps {
     catalog: TransferCatalog;
     hostError: string | null;
     runs: TransferRunItem[];
+    isOwner: boolean;
     pendingRequests: { id: number; payload: TransferPlan; expires_at: string }[];
 }
 
@@ -103,10 +101,17 @@ function StatusBadge({ status }: { status: string }) {
     );
 }
 
-export default function ServerTransfers({ server, catalog, hostError, runs, pendingRequests }: TransfersProps) {
+export default function ServerTransfers({
+    server,
+    catalog,
+    hostError,
+    runs,
+    isOwner,
+    pendingRequests,
+}: TransfersProps) {
     const baseUrl = `/servers/${server.id}/transfers`;
 
-    const [sourceId, setSourceId] = useState(catalog.sources[0]?.id ?? '');
+    const [sourceId, setSourceId] = useState('');
     const [remoteId, setRemoteId] = useState('');
     const [fileListId, setFileListId] = useState('');
     const [dateFrom, setDateFrom] = useState('');
@@ -120,7 +125,7 @@ export default function ServerTransfers({ server, catalog, hostError, runs, pend
     const logRef = useRef<HTMLPreElement>(null);
     const lastSeen = useRef<string | null>(null);
 
-    const source = catalog.sources.find((s) => s.id === sourceId);
+    const source = catalog.sources.find((s) => s.id === sourceId) ?? catalog.sources[0];
     const remotes = catalog.remotes.filter((r) => !source?.remotes.length || source.remotes.includes(r.id));
     const remote = remotes.find((r) => r.id === remoteId) ?? remotes[0];
     const fileList = catalog.file_lists.find((l) => l.id === fileListId);
@@ -241,7 +246,7 @@ export default function ServerTransfers({ server, catalog, hostError, runs, pend
                     <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200">
                         <div className="font-semibold">Fitur ini belum siap di server ini</div>
                         <p className="mt-1 font-mono">{hostError}</p>
-                        <p className="mt-1">Ikuti panduan pemasangan di ops/transfer/README.md.</p>
+                        <p className="mt-1">Jalankan langkah 1 pada panduan di bawah, lalu muat ulang halaman ini.</p>
                     </div>
                 )}
 
@@ -267,10 +272,11 @@ export default function ServerTransfers({ server, catalog, hostError, runs, pend
                             Folder Sumber (di server)
                             <select
                                 className={FIELD}
-                                value={sourceId}
+                                value={source?.id ?? ''}
                                 disabled={!catalog.sources.length}
                                 onChange={(e) => setSourceId(e.target.value)}
                             >
+                                {!catalog.sources.length && <option value="">Belum ada folder</option>}
                                 {catalog.sources.map((s) => (
                                     <option key={s.id} value={s.id}>
                                         {s.path}
@@ -287,6 +293,7 @@ export default function ServerTransfers({ server, catalog, hostError, runs, pend
                                 disabled={!remotes.length}
                                 onChange={(e) => setRemoteId(e.target.value)}
                             >
+                                {!remotes.length && <option value="">Belum ada remote</option>}
                                 {remotes.map((r) => (
                                     <option key={r.id} value={r.id}>
                                         {r.target}
@@ -313,30 +320,16 @@ export default function ServerTransfers({ server, catalog, hostError, runs, pend
                         </label>
 
                         <div>
-                            <div className="grid grid-cols-2 gap-3">
-                                <label className={LABEL}>
-                                    Dari Tanggal (opsional)
-                                    <input
-                                        type="date"
-                                        className={FIELD}
-                                        value={dateFrom}
-                                        max={dateTo || undefined}
-                                        disabled={fileListId !== ''}
-                                        onChange={(e) => setDateFrom(e.target.value)}
-                                    />
-                                </label>
-                                <label className={LABEL}>
-                                    Sampai Tanggal (opsional)
-                                    <input
-                                        type="date"
-                                        className={FIELD}
-                                        value={dateTo}
-                                        min={dateFrom || undefined}
-                                        disabled={fileListId !== ''}
-                                        onChange={(e) => setDateTo(e.target.value)}
-                                    />
-                                </label>
-                            </div>
+                            <div className={LABEL}>Filter Rentang Tanggal File (opsional)</div>
+                            <DateRangePicker
+                                from={dateFrom}
+                                to={dateTo}
+                                disabled={fileListId !== ''}
+                                onChange={(from, to) => {
+                                    setDateFrom(from);
+                                    setDateTo(to);
+                                }}
+                            />
                             <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                                 Memakai tanggal terakhir file diubah, sesuai jam server. Rclone tidak bisa menggabungkan
                                 rentang tanggal dengan daftar file.
@@ -412,6 +405,10 @@ export default function ServerTransfers({ server, catalog, hostError, runs, pend
                         </pre>
                     </section>
                 </div>
+
+                {isOwner && !hostError && <TransferSettings baseUrl={baseUrl} catalog={catalog} />}
+
+                <TransferGuide defaultOpen={!ready} />
 
                 <section className={CARD}>
                     <h2 className="border-b border-slate-200 px-5 py-3.5 text-sm font-semibold text-slate-900 dark:border-slate-800 dark:text-white">

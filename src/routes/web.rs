@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     access, access_control, alert_acknowledgements, alert_bulk_resolutions, alert_resolutions, alerts, audit_logs,
     auth, dashboard, health, ops, reports, security_scanner, server_endpoints, server_maintenance, server_probes,
-    servers, transfers, welcome,
+    servers, transfer_remotes, transfer_sources, transfers, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -43,6 +43,17 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/transfers", transfers::store);
         route.get("/servers/{server}/transfers/current", transfers::show);
         route.delete("/servers/{server}/transfers/current", transfers::destroy);
+        route.post("/servers/{server}/transfers/sources", transfer_sources::store);
+        route.delete(
+            "/servers/{server}/transfers/sources/{source}",
+            transfer_sources::destroy,
+        );
+        route.post("/servers/{server}/transfers/remotes", transfer_remotes::store);
+        route.get("/servers/{server}/transfers/remotes/{remote}", transfer_remotes::show);
+        route.delete(
+            "/servers/{server}/transfers/remotes/{remote}",
+            transfer_remotes::destroy,
+        );
         route.post("/servers/{server}/ingest-tokens", servers::store_ingest_token);
         route.delete(
             "/servers/{server}/ingest-tokens/{ingest_token}",

@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use laravel::model::create;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 
@@ -148,10 +150,28 @@ pub async fn run_sentinel_ops_raw(server: &Server, gateway_cmd: &str) -> Result<
     run_sentinel_ops_raw_with_timeout(server, gateway_cmd, OPS_HELPER_TIMEOUT_SECS).await
 }
 
+/// Sends `input` over stdin, so secrets never show up in a process list.
+pub async fn run_sentinel_ops_raw_with_input(
+    server: &Server,
+    gateway_cmd: &str,
+    input: &str,
+) -> Result<String, String> {
+    run_gateway_command(server, gateway_cmd, OPS_HELPER_TIMEOUT_SECS, input).await
+}
+
 pub async fn run_sentinel_ops_raw_with_timeout(
     server: &Server,
     gateway_cmd: &str,
     timeout_secs: u64,
+) -> Result<String, String> {
+    run_gateway_command(server, gateway_cmd, timeout_secs, "").await
+}
+
+async fn run_gateway_command(
+    server: &Server,
+    gateway_cmd: &str,
+    timeout_secs: u64,
+    input: &str,
 ) -> Result<String, String> {
     let key_path = resolve_secret_key_path(server.secret_reference.as_deref()).map_err(|outcome| {
         outcome
@@ -189,9 +209,20 @@ pub async fn run_sentinel_ops_raw_with_timeout(
         .arg(&key_path)
         .arg(format!("{ssh_user}@{}", server.hostname))
         .arg(gateway_cmd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let output = match tokio::time::timeout(exec_timeout, cmd.output()).await {
+    let run = async {
+        let mut child = cmd.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // An early exit of ssh closes the pipe; its exit status below tells the real story.
+            let _ = stdin.write_all(input.as_bytes()).await;
+        }
+        child.wait_with_output().await
+    };
+    let output = match tokio::time::timeout(exec_timeout, run).await {
         Ok(Ok(out)) => out,
         Ok(Err(err)) => return Err(format!("Gagal menjalankan proses SSH: {err}")),
         Err(_) => {

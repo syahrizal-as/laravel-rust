@@ -39,7 +39,15 @@ async fn ensure_transfers_authorized(user: &User) -> laravel::Result<()> {
     Err(laravel::abort(403))
 }
 
-async fn enforce_transfer_rate_limit(user_id: i64) -> laravel::Result<()> {
+/// Choosing which folders and Google accounts are usable is reserved for the owner.
+pub(super) async fn ensure_transfer_settings_owner(user: &User) -> laravel::Result<()> {
+    if user.has_role("owner").await? {
+        return Ok(());
+    }
+    Err(laravel::abort(403))
+}
+
+pub(super) async fn enforce_transfer_rate_limit(user_id: i64) -> laravel::Result<()> {
     let limit = Limit::per_minute(10);
     let key = format!("transfer_action:user:{user_id}");
     rate_limit::check(&key, limit).await??;
@@ -79,6 +87,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> 
             catalog,
             hostError => host_error,
             runs,
+            isOwner => user.has_role("owner").await?,
             pendingRequests => pending_requests,
         },
     ))
