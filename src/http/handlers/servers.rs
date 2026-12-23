@@ -14,7 +14,7 @@ use crate::geoip;
 use crate::http::handlers::server_probes::{ensure_default_checks_for_server, sync_default_checks_for_collector};
 use crate::models::{
     Alert, AuditLog, CheckDefinition, DomainEvent, DomainLogSummary, Endpoint, IngestToken, MaintenanceWindow,
-    ProbeResult, Server, ServerCheck, ServerPolicy, User,
+    ProbeResult, Server, ServerCheck, ServerPolicy, ServerPort, User,
 };
 use crate::probes::s3::{parse_s3_config_str, validate_endpoint_hostname};
 use crate::probes::ssh::{DEFAULT_SSH_PORT, resolve_ssh_target};
@@ -192,6 +192,12 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
         .get()
         .await?;
 
+    let server_ports = ServerPort::query()
+        .filter(ServerPort::server_id.eq(server.id))
+        .order_by(ServerPort::port.asc())
+        .get()
+        .await?;
+
     let recent_probes = ProbeResult::query()
         .filter(ProbeResult::server_id.eq(server.id))
         .order_by(ProbeResult::observed_at.desc())
@@ -288,6 +294,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
         props! {
             server,
             endpoints,
+            serverPorts => server_ports,
             maintenanceWindows => maintenance_windows,
             recentProbes => recent_probes,
             latestSshProbe => latest_ssh_probe,

@@ -63,6 +63,14 @@ export interface EndpointItem {
     enabled: boolean;
 }
 
+export interface ServerPortItem {
+    id: number;
+    server_id: number;
+    port: number;
+    status: 'open' | 'closed' | 'filtered' | 'unknown';
+    checked_at: string;
+}
+
 export interface MaintenanceWindowItem {
     id: number;
     server_id: number;

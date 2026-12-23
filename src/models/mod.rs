@@ -6,6 +6,7 @@ mod ops_execution;
 mod probe;
 mod rbac;
 mod server;
+mod server_port;
 mod user;
 
 pub use access::{AccessEvent, AccessRule, ChangeRequest};
@@ -16,4 +17,5 @@ pub use ops_execution::OpsExecution;
 pub use probe::{CheckDefinition, MonitoringRun, ProbeResult, ServerCheck};
 pub use rbac::{Menu, Permission, RbacPolicy, Role};
 pub use server::{Endpoint, MaintenanceWindow, Server, ServerFactory, ServerPolicy};
+pub use server_port::ServerPort;
 pub use user::{User, UserFactory};
