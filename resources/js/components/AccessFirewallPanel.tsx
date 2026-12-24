@@ -125,6 +125,7 @@ type ConfirmAction =
           needsApproval: boolean;
       }
     | { type: 'revoke'; rule: AccessRuleItem; needsApproval: boolean }
+    | { type: 'rules_delete_bulk'; rules: AccessRuleItem[] }
     | { type: 'unban'; serverId: number; serverLabel: string; ip: string }
     | { type: 'cr_decide'; cr: ChangeRequestItem; decision: 'approve' | 'reject' }
     | { type: 'lock' }
@@ -208,6 +209,7 @@ export default function AccessFirewallPanel({
     const [wlPortFilter, setWlPortFilter] = useState<string>('3306');
     const [wlServerFilter, setWlServerFilter] = useState<string>('all');
     const [selectedWlKeys, setSelectedWlKeys] = useState<Record<string, boolean>>({});
+    const [selectedRuleIds, setSelectedRuleIds] = useState<Record<number, boolean>>({});
     const [whitelistState, setWhitelistState] = useState<WhitelistItem[]>(whitelist);
     const [whitelistErrorsState, setWhitelistErrorsState] = useState<WhitelistServerError[]>(whitelistErrors);
     const [whitelistLoading, setWhitelistLoading] = useState<boolean>(false);
@@ -443,33 +445,49 @@ export default function AccessFirewallPanel({
             return;
         }
 
+        if (confirm.type === 'rules_delete_bulk') {
+            router.post(
+                '/access/rules/bulk-delete',
+                {
+                    rule_ids: confirm.rules.map((r) => r.id),
+                },
+                {
+                    preserveScroll: true,
+                    onSuccess: () => setSelectedRuleIds({}),
+                    onFinish: () => {
+                        setSubmitting(false);
+                        setConfirm(null);
+                    },
+                },
+            );
+            return;
+        }
+
         if (confirm.type === 'wl_delete_bulk') {
             const queue = [...confirm.items].sort((a, b) => b.number - a.number);
-            const runNext = (idx: number) => {
-                if (idx >= queue.length) {
-                    setSelectedWlKeys({});
-                    setSubmitting(false);
-                    setConfirm(null);
-                    void loadWhitelist(true);
-                    router.reload({ only: ['rules', 'events'] });
-                    return;
-                }
-                const it = queue[idx];
-                router.post(
-                    '/access/whitelist/delete',
-                    {
+            router.post(
+                '/access/whitelist/delete-bulk',
+                {
+                    items: queue.map((it) => ({
                         server_id: it.server_id,
                         rule_number: it.number,
                         port: it.port,
                         ip: it.source,
+                    })),
+                },
+                {
+                    preserveScroll: true,
+                    onSuccess: () => {
+                        setSelectedWlKeys({});
+                        void loadWhitelist(true);
+                        router.reload({ only: ['rules', 'events'] });
                     },
-                    {
-                        preserveScroll: true,
-                        onFinish: () => runNext(idx + 1),
+                    onFinish: () => {
+                        setSubmitting(false);
+                        setConfirm(null);
                     },
-                );
-            };
-            runNext(0);
+                },
+            );
             return;
         }
 
@@ -716,13 +734,60 @@ export default function AccessFirewallPanel({
 
                 {/* Trusted Rules Table */}
                 <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                    <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
                         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Trusted Rules</h2>
+                        {!locked &&
+                            (() => {
+                                const selectedRules = rules.filter((r) => r.can_delete && selectedRuleIds[r.id]);
+                                if (selectedRules.length === 0) return null;
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setConfirm({ type: 'rules_delete_bulk', rules: selectedRules })
+                                        }
+                                        className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500"
+                                    >
+                                        Hapus Terpilih ({selectedRules.length})
+                                    </button>
+                                );
+                            })()}
                     </div>
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
                             <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                                 <tr>
+                                    <th className="w-10 px-4 py-3">
+                                        {!locked && (
+                                            <input
+                                                type="checkbox"
+                                                aria-label="Pilih semua trusted rules yang bisa dihapus"
+                                                checked={(() => {
+                                                    const deletable = rulesPagination.paginatedItems.filter(
+                                                        (r) => r.can_delete,
+                                                    );
+                                                    return (
+                                                        deletable.length > 0 &&
+                                                        deletable.every((r) => Boolean(selectedRuleIds[r.id]))
+                                                    );
+                                                })()}
+                                                onChange={(e) => {
+                                                    const deletable = rulesPagination.paginatedItems.filter(
+                                                        (r) => r.can_delete,
+                                                    );
+                                                    setSelectedRuleIds((prev) => {
+                                                        const next = { ...prev };
+                                                        for (const r of deletable) {
+                                                            if (e.target.checked) next[r.id] = true;
+                                                            else delete next[r.id];
+                                                        }
+                                                        return next;
+                                                    });
+                                                }}
+                                                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-700"
+                                            />
+                                        )}
+                                    </th>
                                     <th className="px-4 py-3">Server</th>
                                     <th className="px-4 py-3">IP</th>
                                     <th className="px-4 py-3">Port</th>
@@ -736,13 +801,30 @@ export default function AccessFirewallPanel({
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                 {rules.length === 0 ? (
                                     <tr>
-                                        <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                                        <td colSpan={9} className="px-4 py-6 text-center text-slate-500">
                                             Belum ada trusted rule.
                                         </td>
                                     </tr>
                                 ) : (
                                     rulesPagination.paginatedItems.map((rule) => (
                                         <tr key={rule.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                                            <td className="px-4 py-3">
+                                                {rule.can_delete && !locked ? (
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={Boolean(selectedRuleIds[rule.id])}
+                                                        onChange={(e) =>
+                                                            setSelectedRuleIds((prev) => {
+                                                                const next = { ...prev };
+                                                                if (e.target.checked) next[rule.id] = true;
+                                                                else delete next[rule.id];
+                                                                return next;
+                                                            })
+                                                        }
+                                                        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-700"
+                                                    />
+                                                ) : null}
+                                            </td>
                                             <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
                                                 {rule.server_label}
                                             </td>
@@ -1326,6 +1408,7 @@ export default function AccessFirewallPanel({
                             {confirm.type === 'lock' && 'Konfirmasi Kunci Access Control'}
                             {confirm.type === 'wl_delete_one' && 'Konfirmasi Hapus Rule UFW'}
                             {confirm.type === 'wl_delete_bulk' && 'Konfirmasi Hapus Rule Terpilih'}
+                            {confirm.type === 'rules_delete_bulk' && 'Konfirmasi Hapus Trusted Rules Terpilih'}
                             {confirm.type === 'wl_delete_all' && 'Konfirmasi Hapus Semua Rule 3306'}
                         </h3>
 
@@ -1433,6 +1516,19 @@ export default function AccessFirewallPanel({
                                         {confirm.items.map((it) => (
                                             <li key={`${it.server_id}:${it.number}:${it.source}`}>
                                                 • {it.server_label} #{it.number} {it.source}:{it.port}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+
+                            {confirm.type === 'rules_delete_bulk' && (
+                                <div className="space-y-2">
+                                    <p>Hapus {confirm.rules.length} riwayat trusted rule terpilih:</p>
+                                    <ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
+                                        {confirm.rules.map((r) => (
+                                            <li key={r.id}>
+                                                • {r.server_label} — {r.ip}:{r.port} ({r.status})
                                             </li>
                                         ))}
                                     </ul>

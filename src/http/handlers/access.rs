@@ -282,22 +282,30 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
     let detected = detect_client_ip(request);
     let locked = is_access_locked().await;
 
-    let servers = Server::query()
+    let workspace_ids = user.filter_server_ids().await?;
+
+    let mut servers = Server::query()
         .filter(Server::lifecycle_status.eq("active"))
         .order_by(Server::label.asc())
         .get()
         .await?;
+    if let Some(ref ids) = workspace_ids {
+        servers.retain(|s| ids.contains(&s.id));
+    }
 
     let server_labels: HashMap<i64, String> = servers.iter().map(|s| (s.id, s.label.clone())).collect();
 
     let users = User::query().get().await?;
     let user_map: HashMap<i64, (String, String)> = users.into_iter().map(|u| (u.id, (u.name, u.email))).collect();
 
-    let rules = AccessRule::query()
+    let mut rules = AccessRule::query()
         .order_by(AccessRule::created_at.desc())
         .limit(200)
         .get()
         .await?;
+    if let Some(ref ids) = workspace_ids {
+        rules.retain(|r| ids.contains(&r.server_id));
+    }
 
     let rule_items: Vec<AccessRuleItem> = rules
         .into_iter()
@@ -333,11 +341,14 @@ pub async fn load_access_page_data(user: &User, request: &Request, is_owner: boo
         })
         .collect();
 
-    let events = AccessEvent::query()
+    let mut events = AccessEvent::query()
         .order_by(AccessEvent::created_at.desc())
         .limit(50)
         .get()
         .await?;
+    if let Some(ref ids) = workspace_ids {
+        events.retain(|e| ids.contains(&e.server_id));
+    }
 
     let event_items: Vec<AccessEventItem> = events
         .into_iter()
@@ -537,6 +548,7 @@ pub async fn store_rule(
     };
 
     let server = Server::find(form.server_id).await?.or_abort(404)?;
+    user.ensure_server_access(server.id).await?;
     if server.lifecycle_status != "active"
         || server
             .secret_reference
@@ -839,6 +851,7 @@ async fn destroy_rule_inner(
     }
 
     let server = Server::find(rule.server_id).await?.or_abort(404)?;
+    user.ensure_server_access(server.id).await?;
 
     if rule.created_by != Some(user.id) {
         let nonce = generate_nonce();
@@ -1034,6 +1047,7 @@ pub async fn unban(
     }
 
     let server = Server::find(form.server_id).await?.or_abort(404)?;
+    user.ensure_server_access(server.id).await?;
     if server.lifecycle_status != "active"
         || server
             .secret_reference
@@ -1438,6 +1452,231 @@ pub async fn whitelist(
     })))
 }
 
+#[laravel::input]
+#[validate(anyone)]
+pub struct BulkDestroyRulesInput {
+    #[serde(default)]
+    pub rule_ids: Vec<i64>,
+}
+
+pub async fn bulk_destroy_rules(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    input: ValidRequest<BulkDestroyRulesInput>,
+) -> laravel::Result<Redirect> {
+    let is_owner = ensure_owner_or_operator(&user).await?;
+    ensure_unlocked().await?;
+    enforce_access_rate_limit(user.id).await?;
+
+    if input.rule_ids.is_empty() {
+        session.flash("error", "Pilih minimal satu trusted rule untuk dihapus.");
+        return Ok(Redirect::back());
+    }
+
+    let detected = detect_client_ip(input.request());
+    let mut deleted_count = 0usize;
+    let mut skipped_active = 0usize;
+
+    let mut seen = std::collections::HashSet::new();
+    for &rule_id in &input.rule_ids {
+        if rule_id <= 0 || !seen.insert(rule_id) {
+            continue;
+        }
+        let Some(rule) = AccessRule::find(rule_id).await? else {
+            continue;
+        };
+        user.ensure_server_access(rule.server_id).await?;
+
+        if !is_owner && rule.created_by != Some(user.id) {
+            continue;
+        }
+        if rule.status == "active" {
+            skipped_active += 1;
+            continue;
+        }
+
+        let rule_ip = rule.ip.clone();
+        let rule_port = rule.port;
+        let rule_status = rule.status.clone();
+
+        laravel::db::query!("UPDATE access_events SET rule_id = NULL WHERE rule_id = {rule_id}")
+            .update()
+            .await?;
+        AccessRule::query().filter(AccessRule::id.eq(rule_id)).delete().await?;
+
+        AuditLog::record(
+            Some(user.id),
+            "access.rule_deleted",
+            "access_rule",
+            Some(rule_id.to_string()),
+            Some(serde_json::json!({
+                "ip": rule_ip,
+                "port": rule_port,
+                "previous_status": rule_status,
+                "bulk": true,
+            })),
+            Some(detected.ip.clone()),
+        )
+        .await?;
+
+        deleted_count += 1;
+    }
+
+    if deleted_count > 0 {
+        let suffix = if skipped_active > 0 {
+            format!(" ({skipped_active} rule aktif dilewati — gunakan Revoke).")
+        } else {
+            String::new()
+        };
+        session.flash("status", format!("{deleted_count} trusted rule berhasil dihapus.{suffix}"));
+    } else if skipped_active > 0 {
+        session.flash("error", "Rule yang masih aktif tidak bisa dihapus massal, gunakan tombol Revoke.");
+    } else {
+        session.flash("error", "Tidak ada trusted rule yang dapat dihapus.");
+    }
+
+    Ok(Redirect::back())
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct DeleteWhitelistRulesBulkInput {
+    #[serde(default)]
+    pub items: Vec<DeleteWhitelistRuleInput>,
+}
+
+pub async fn delete_whitelist_rules_bulk(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    input: ValidRequest<DeleteWhitelistRulesBulkInput>,
+) -> laravel::Result<Redirect> {
+    let is_owner = ensure_owner_or_operator(&user).await?;
+    if !is_owner {
+        return Err(laravel::abort(403));
+    }
+    ensure_unlocked().await?;
+    enforce_access_rate_limit(user.id).await?;
+
+    if input.items.is_empty() {
+        session.flash("error", "Pilih minimal satu rule UFW untuk dihapus.");
+        return Ok(Redirect::back());
+    }
+
+    let detected = detect_client_ip(input.request());
+
+    let mut grouped: std::collections::BTreeMap<i64, Vec<&DeleteWhitelistRuleInput>> =
+        std::collections::BTreeMap::new();
+    for item in &input.items {
+        if validate_whitelist_delete_port(item.port).is_err() {
+            return Err(laravel::abort(400));
+        }
+        if validate_single_ip(&item.ip).is_err() {
+            return Err(laravel::abort(400));
+        }
+        grouped.entry(item.server_id).or_default().push(item);
+    }
+
+    let mut total_deleted: i64 = 0;
+    let mut errors: Vec<String> = Vec::new();
+
+    for (server_id, mut server_items) in grouped {
+        let server = Server::find(server_id).await?.or_abort(404)?;
+        user.ensure_server_access(server.id).await?;
+
+        let latest_rules = match list_all_rules(&server).await {
+            Ok(rules) => rules,
+            Err(err) => {
+                errors.push(format!("{}: {err}", server.label));
+                continue;
+            }
+        };
+
+        // Sort descending by rule_number so higher indices are deleted first without shifting lower indices
+        server_items.sort_by(|a, b| b.rule_number.cmp(&a.rule_number));
+
+        for item in server_items {
+            let Ok(normalized_ip) = validate_single_ip(&item.ip).map(|a| a.to_string()) else {
+                continue;
+            };
+            let matched = match verify_whitelist_rule_match(&latest_rules, item.rule_number, item.port, &normalized_ip) {
+                Ok(m) => m,
+                Err(_) => false,
+            };
+            if !matched {
+                continue;
+            }
+
+            match revoke_ufw_rule(&server, item.rule_number, item.port, &normalized_ip).await {
+                Ok(resp) => {
+                    let deleted = resp.deleted.unwrap_or(1);
+                    if deleted > 0 {
+                        total_deleted += deleted;
+                        let matching_rules = AccessRule::query()
+                            .filter(
+                                AccessRule::server_id.eq(server.id)
+                                    & AccessRule::ip.eq(normalized_ip.as_str())
+                                    & AccessRule::port.eq(item.port)
+                                    & AccessRule::status.eq("active"),
+                            )
+                            .get()
+                            .await?;
+                        for mut ar in matching_rules {
+                            let _ = update!(ar {
+                                status: "revoked".to_owned(),
+                                revoked_at: Some(laravel::now()),
+                            })
+                            .await;
+                        }
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!("{} #{}: {err}", server.label, item.rule_number));
+                }
+            }
+        }
+
+        invalidate_whitelist_cache(server.id).await;
+    }
+
+    AuditLog::record(
+        Some(user.id),
+        "access.whitelist.delete_bulk",
+        "ufw_rule",
+        None,
+        Some(serde_json::json!({
+            "requested_count": input.items.len(),
+            "deleted_count": total_deleted,
+            "errors": errors,
+        })),
+        Some(detected.ip.clone()),
+    )
+    .await?;
+
+    if total_deleted > 0 {
+        spawn_telegram(format!(
+            "🧹 [JagaServer] {} whitelist rule dihapus secara massal oleh {} (IP {}).",
+            total_deleted, user.email, detected.ip
+        ));
+        if errors.is_empty() {
+            session.flash("status", format!("{total_deleted} rule whitelist UFW berhasil dihapus."));
+        } else {
+            session.flash(
+                "status",
+                format!(
+                    "{total_deleted} rule berhasil dihapus, sebagian gagal: {}",
+                    errors.join("; ")
+                ),
+            );
+        }
+    } else if !errors.is_empty() {
+        session.flash("error", format!("Gagal menghapus rule UFW: {}", errors.join("; ")));
+    } else {
+        session.flash("status", "Tidak ada rule UFW yang cocok untuk dihapus.");
+    }
+
+    Ok(Redirect::back())
+}
+
 pub async fn delete_whitelist_rule(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -1458,6 +1697,7 @@ pub async fn delete_whitelist_rule(
     };
 
     let server = Server::find(input.server_id).await?.or_abort(404)?;
+    user.ensure_server_access(server.id).await?;
     let detected = detect_client_ip(input.request());
 
     let latest_rules = match list_all_rules(&server).await {
@@ -1577,6 +1817,7 @@ pub async fn delete_all_whitelist_rules(
     }
 
     let server = Server::find(input.server_id).await?.or_abort(404)?;
+    user.ensure_server_access(server.id).await?;
     let detected = detect_client_ip(input.request());
 
     let (deleted, backup_path) = match revoke_all_ufw_rules(&server, input.port).await {

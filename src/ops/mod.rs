@@ -167,12 +167,12 @@ pub async fn run_sentinel_ops_raw_with_timeout(
     run_gateway_command(server, gateway_cmd, timeout_secs, "").await
 }
 
-async fn run_gateway_command(
+async fn execute_ssh_command(
     server: &Server,
-    gateway_cmd: &str,
+    remote_cmd: &str,
     timeout_secs: u64,
     input: &str,
-) -> Result<String, String> {
+) -> Result<(Option<i32>, String, String), String> {
     let key_path = resolve_secret_key_path(server.secret_reference.as_deref()).map_err(|outcome| {
         outcome
             .evidence
@@ -208,7 +208,7 @@ async fn run_gateway_command(
         .arg("-i")
         .arg(&key_path)
         .arg(format!("{ssh_user}@{}", server.hostname))
-        .arg(gateway_cmd)
+        .arg(remote_cmd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -217,7 +217,6 @@ async fn run_gateway_command(
     let run = async {
         let mut child = cmd.spawn()?;
         if let Some(mut stdin) = child.stdin.take() {
-            // An early exit of ssh closes the pipe; its exit status below tells the real story.
             let _ = stdin.write_all(input.as_bytes()).await;
         }
         child.wait_with_output().await
@@ -226,12 +225,12 @@ async fn run_gateway_command(
         Ok(Ok(out)) => out,
         Ok(Err(err)) => return Err(format!("Gagal menjalankan proses SSH: {err}")),
         Err(_) => {
-            return Err(format!("Eksekusi sentinel-ops timeout ({effective_timeout}s)."));
+            return Err(format!("Eksekusi SSH timeout ({effective_timeout}s)."));
         }
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim_end().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim_end().to_owned();
 
     if stdout.contains("Command not permitted by sentinel-gateway")
         || stderr.contains("Command not permitted by sentinel-gateway")
@@ -239,15 +238,41 @@ async fn run_gateway_command(
         return Err("Host belum mendukung perintah ini (sentinel-gateway di host perlu diperbarui).".to_owned());
     }
 
+    Ok((output.status.code(), stdout, stderr))
+}
+
+pub async fn run_readonly_shell(server: &Server, remote_cmd: &str) -> Result<String, String> {
+    let (code, stdout, stderr) = execute_ssh_command(server, remote_cmd, 15, "").await?;
+    if code == Some(0) {
+        return Ok(stdout);
+    }
+    let combined = if !stderr.is_empty() { &stderr } else { &stdout };
+    Err(format!(
+        "Exit {:?}: {}",
+        code,
+        sanitize_probe_text(combined, 1024, 15)
+    ))
+}
+
+async fn run_gateway_command(
+    server: &Server,
+    gateway_cmd: &str,
+    timeout_secs: u64,
+    input: &str,
+) -> Result<String, String> {
+    let (code, stdout_raw, stderr_raw) = execute_ssh_command(server, gateway_cmd, timeout_secs, input).await?;
+    let stdout = stdout_raw.trim().to_owned();
+    let stderr = stderr_raw.trim().to_owned();
+
     if !stdout.is_empty() && stdout.starts_with('{') {
         return Ok(stdout);
     }
 
-    if !output.status.success() {
+    if code != Some(0) {
         let combined = if !stderr.is_empty() { &stderr } else { &stdout };
         return Err(format!(
             "SSH ops helper exit {:?}: {}",
-            output.status.code(),
+            code,
             sanitize_probe_text(combined, 512, 5)
         ));
     }

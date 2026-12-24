@@ -27,8 +27,17 @@ struct UserSummary {
     email: String,
     status: String,
     roles: Vec<String>,
+    workspace_server_ids: Vec<i64>,
     last_login_at: Option<String>,
     created_at: String,
+}
+
+#[derive(Serialize)]
+struct WorkspaceServerOption {
+    id: i64,
+    label: String,
+    hostname: String,
+    lifecycle_status: String,
 }
 
 #[derive(Serialize)]
@@ -82,6 +91,8 @@ pub struct CreateUserInput {
     pub role: String,
     #[validate(required, one_of("active", "disabled"))]
     pub status: String,
+    #[serde(default)]
+    pub server_ids: Vec<i64>,
 }
 
 #[laravel::input]
@@ -96,6 +107,8 @@ pub struct UpdateUserInput {
     pub role: String,
     #[validate(required, one_of("active", "disabled"))]
     pub status: String,
+    #[serde(default)]
+    pub server_ids: Vec<i64>,
 }
 
 #[laravel::input]
@@ -158,16 +171,31 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
     let mut user_items = Vec::with_capacity(users.len());
     for u in users {
         let user_roles = u.roles().await?;
+        let workspace_server_ids = u.workspace_server_ids().await?;
         user_items.push(UserSummary {
             id: u.id,
             name: u.name,
             email: u.email,
             status: u.status,
             roles: user_roles,
+            workspace_server_ids,
             last_login_at: u.last_login_at.map(|t| t.to_string()),
             created_at: u.created_at.to_string(),
         });
     }
+
+    let servers: Vec<WorkspaceServerOption> = Server::query()
+        .order_by(Server::label.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|s| WorkspaceServerOption {
+            id: s.id,
+            label: s.label,
+            hostname: s.hostname,
+            lifecycle_status: s.lifecycle_status,
+        })
+        .collect();
 
     let mut role_items = Vec::with_capacity(roles.len());
     for role in roles {
@@ -194,6 +222,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
         "AccessControl/Index",
         props! {
             users => user_items,
+            servers,
             currentUserId => user.id,
             roles => role_items,
             permissions,
@@ -301,6 +330,7 @@ pub async fn store_user(
     .await?;
 
     created.sync_roles(&[role_name]).await?;
+    created.sync_workspace_servers(&input.server_ids).await?;
 
     AuditLog::record(
         Some(user.id),
@@ -311,6 +341,7 @@ pub async fn store_user(
             "email": created.email,
             "role": role_name,
             "status": created.status,
+            "server_ids": input.server_ids,
         })),
         Some(ip),
     )
@@ -372,6 +403,7 @@ pub async fn update_user(
     }
 
     target_user.sync_roles(&[role_name]).await?;
+    target_user.sync_workspace_servers(&input.server_ids).await?;
 
     AuditLog::record(
         Some(user.id),
@@ -382,6 +414,7 @@ pub async fn update_user(
             "email": target_user.email,
             "role": role_name,
             "status": target_user.status,
+            "server_ids": input.server_ids,
             "password_changed": new_password.is_some(),
         })),
         Some(ip),
@@ -408,6 +441,9 @@ pub async fn destroy_user(
     let target_id = target_user.id;
     let target_email = target_user.email.clone();
 
+    db::query!("DELETE FROM user_workspaces WHERE user_id = {target_id}")
+        .delete()
+        .await?;
     db::query!("DELETE FROM user_roles WHERE user_id = {target_id}")
         .delete()
         .await?;

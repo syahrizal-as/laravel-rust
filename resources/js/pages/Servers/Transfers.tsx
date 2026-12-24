@@ -119,6 +119,81 @@ export default function ServerTransfers({
     const [submitting, setSubmitting] = useState(false);
     const [confirmingMove, setConfirmingMove] = useState(false);
 
+    // Mini Terminal (Read-Only)
+    const [termCwd, setTermCwd] = useState('/var/www');
+    const [termInput, setTermInput] = useState('');
+    const [termRunning, setTermRunning] = useState(false);
+    const [termLines, setTermLines] = useState<Array<{ id: number; prompt?: string; text: string; isError?: boolean }>>([
+        {
+            id: 1,
+            text: `Safe Read-Only Terminal terhubung ke ${server.label} (${server.hostname}). Ketik "help" untuk daftar perintah (cd, ls, ll, pwd, du, df, stat, head, tail, clear).`,
+        },
+    ]);
+    const [termHistory, setTermHistory] = useState<string[]>([]);
+    const [historyIdx, setHistoryIdx] = useState<number>(-1);
+    const termEndRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        termEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [termLines]);
+
+    const runTerminalCommand = async (rawCommand?: string) => {
+        const cmd = (rawCommand ?? termInput).trim();
+        if (!cmd || termRunning) return;
+
+        if (!rawCommand) {
+            setTermInput('');
+        }
+        setTermHistory((prev) => [cmd, ...prev.filter((c) => c !== cmd)].slice(0, 30));
+        setHistoryIdx(-1);
+
+        if (cmd === 'clear') {
+            setTermLines([]);
+            return;
+        }
+
+        const prompt = `ssh@${server.hostname}:${termCwd}$ ${cmd}`;
+        setTermLines((prev) => [...prev, { id: Date.now(), prompt, text: '' }]);
+        setTermRunning(true);
+
+        try {
+            const xsrfMatch = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
+            const xsrf = xsrfMatch ? decodeURIComponent(xsrfMatch[1]) : '';
+            const res = await fetch(`${baseUrl}/terminal`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}),
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ cwd: termCwd, command: cmd }),
+            });
+
+            if (!res.ok) {
+                const msg = res.status === 429 ? 'Terlalu banyak perintah, coba beberapa detik lagi.' : `HTTP ${res.status}`;
+                setTermLines((prev) => [...prev, { id: Date.now() + 1, text: msg, isError: true }]);
+                return;
+            }
+
+            const data = (await res.json()) as { ok: boolean; cwd?: string; output?: string };
+            if (data.cwd) setTermCwd(data.cwd);
+            if (data.output) {
+                setTermLines((prev) => [
+                    ...prev,
+                    { id: Date.now() + 2, text: data.output ?? '', isError: !data.ok },
+                ]);
+            }
+        } catch (err) {
+            setTermLines((prev) => [
+                ...prev,
+                { id: Date.now() + 3, text: `Gagal menghubungi server: ${String(err)}`, isError: true },
+            ]);
+        } finally {
+            setTermRunning(false);
+        }
+    };
+
     const [transfer, setTransfer] = useState<HostTransfer | null>(null);
     const [pollError, setPollError] = useState<string | null>(null);
     const [clearedRunId, setClearedRunId] = useState<string | null>(null);
@@ -441,6 +516,120 @@ export default function ServerTransfers({
                                 </pre>
                             </details>
                         ))}
+                    </div>
+                </section>
+
+                {/* Safe Read-Only Terminal */}
+                <section className={CARD}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                                Explorer Terminal (Read-Only)
+                            </h2>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Cek isi folder di server via SSH sebelum transfer. Path aktif:{' '}
+                                <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">{termCwd}</span>
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                                type="button"
+                                disabled={termRunning}
+                                onClick={() => void runTerminalCommand('cd /var/www')}
+                                className="rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                                cd /var/www
+                            </button>
+                            <button
+                                type="button"
+                                disabled={termRunning}
+                                onClick={() => void runTerminalCommand('ls -la')}
+                                className="rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                                ls -la
+                            </button>
+                            <button
+                                type="button"
+                                disabled={termRunning}
+                                onClick={() => void runTerminalCommand('df')}
+                                className="rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                                df -h
+                            </button>
+                            <button
+                                type="button"
+                                disabled={termRunning}
+                                onClick={() => setTermLines([])}
+                                className="rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-500 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                            >
+                                clear
+                            </button>
+                        </div>
+                    </div>
+                    <div className="bg-slate-950 p-4 font-mono text-xs text-slate-200 rounded-b-xl">
+                        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                            {termLines.map((line) => (
+                                <div key={line.id}>
+                                    {line.prompt && (
+                                        <div className="text-emerald-400 font-semibold">{line.prompt}</div>
+                                    )}
+                                    {line.text && (
+                                        <pre
+                                            className={`whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed ${
+                                                line.isError ? 'text-rose-400' : 'text-slate-300'
+                                            }`}
+                                        >
+                                            {line.text}
+                                        </pre>
+                                    )}
+                                </div>
+                            ))}
+                            <div ref={termEndRef} />
+                        </div>
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                void runTerminalCommand();
+                            }}
+                            className="mt-3 flex items-center gap-2 border-t border-slate-800 pt-2.5"
+                        >
+                            <span className="shrink-0 text-emerald-400 font-semibold">
+                                {termCwd}$
+                            </span>
+                            <input
+                                type="text"
+                                value={termInput}
+                                disabled={termRunning}
+                                onChange={(e) => setTermInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'ArrowUp' && termHistory.length > 0) {
+                                        e.preventDefault();
+                                        const nextIdx = Math.min(historyIdx + 1, termHistory.length - 1);
+                                        setHistoryIdx(nextIdx);
+                                        setTermInput(termHistory[nextIdx]);
+                                    } else if (e.key === 'ArrowDown') {
+                                        e.preventDefault();
+                                        if (historyIdx <= 0) {
+                                            setHistoryIdx(-1);
+                                            setTermInput('');
+                                        } else {
+                                            const nextIdx = historyIdx - 1;
+                                            setHistoryIdx(nextIdx);
+                                            setTermInput(termHistory[nextIdx]);
+                                        }
+                                    }
+                                }}
+                                placeholder="Ketik perintah (misal: cd /var/www lalu ls -la, atau help)..."
+                                className="w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none disabled:opacity-50"
+                            />
+                            <button
+                                type="submit"
+                                disabled={termRunning || !termInput.trim()}
+                                className="shrink-0 rounded bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                            >
+                                {termRunning ? '...' : 'Run'}
+                            </button>
+                        </form>
                     </div>
                 </section>
             </div>

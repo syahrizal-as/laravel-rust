@@ -10,6 +10,7 @@ use crate::access::detect_client_ip;
 use crate::http::handlers::ops::generate_nonce;
 use crate::models::{AuditLog, ChangeRequest, Server, TransferRun, User};
 use crate::notifications;
+use crate::ops::run_readonly_shell;
 use crate::transfers::{
     CHANGE_REQUEST_KIND, HostTransfer, TransferCatalog, TransferPlan, has_recent_dry_run, list_catalog, start_transfer,
     stop_transfer, sync_transfers,
@@ -55,8 +56,222 @@ pub(super) async fn enforce_transfer_rate_limit(user_id: i64) -> laravel::Result
     Ok(())
 }
 
+#[laravel::input]
+#[validate(anyone)]
+pub struct TerminalInput {
+    #[serde(default)]
+    pub cwd: String,
+    #[validate(required, max_length(256))]
+    pub command: String,
+}
+
+fn shell_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+fn validate_safe_arg(arg: &str) -> Result<(), &'static str> {
+    if arg.is_empty() {
+        return Err("Argumen kosong tidak valid.");
+    }
+    if arg.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '&' | '|' | '`' | '$' | '>' | '<' | '(' | ')' | '{' | '}' | '\n' | '\r' | '\0' | '\\'
+        )
+    }) {
+        return Err("Karakter shell tidak diizinkan (hanya command read-only tanpa pipe/chain).");
+    }
+    Ok(())
+}
+
+pub async fn terminal(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    input: ValidRequest<TerminalInput>,
+) -> laravel::Result<laravel::http::Json<serde_json::Value>> {
+    ensure_transfers_authorized(&user).await?;
+    user.ensure_server_access(server.id).await?;
+
+    let limit = Limit::per_minute(30);
+    let rl_key = format!("transfer_terminal:user:{}", user.id);
+    rate_limit::check(&rl_key, limit).await??;
+    rate_limit::hit(&rl_key, limit).await?;
+
+    let raw_cmd = input.command.trim();
+    if raw_cmd.is_empty() {
+        return Ok(laravel::http::Json(serde_json::json!({
+            "ok": false,
+            "cwd": if input.cwd.trim().is_empty() { "/" } else { input.cwd.trim() },
+            "output": "Perintah tidak boleh kosong.",
+        })));
+    }
+    if let Err(msg) = validate_safe_arg(raw_cmd) {
+        return Ok(laravel::http::Json(serde_json::json!({
+            "ok": false,
+            "cwd": if input.cwd.trim().is_empty() { "/" } else { input.cwd.trim() },
+            "output": msg,
+        })));
+    }
+
+    let current_cwd = {
+        let trimmed = input.cwd.trim();
+        if trimmed.is_empty() { "/" } else { trimmed }
+    };
+    if let Err(msg) = validate_safe_arg(current_cwd) {
+        return Ok(laravel::http::Json(serde_json::json!({
+            "ok": false,
+            "cwd": "/",
+            "output": msg,
+        })));
+    }
+
+    let parts: Vec<&str> = raw_cmd.split_whitespace().collect();
+    let cmd_name = parts[0];
+    let args = &parts[1..];
+
+    if cmd_name == "help" {
+        return Ok(laravel::http::Json(serde_json::json!({
+            "ok": true,
+            "cwd": current_cwd,
+            "output": "Perintah read-only yang didukung:\n  pwd              Tampilkan direktori aktif\n  cd <path>        Pindah direktori (misal: cd /var/www atau cd ..)\n  ls [opsi] [path] Daftar isi folder (-l, -a, -la, -lh, -lah)\n  ll [path]        Alias untuk ls -lh\n  du [path]        Ukuran direktori/file (du -sh)\n  df               Penggunaan disk (df -h)\n  stat <path>      Detail metadata file/folder\n  head <file>      50 baris pertama file\n  tail <file>      50 baris terakhir file\n  clear            Bersihkan layar terminal",
+        })));
+    }
+
+    let quoted_cwd = shell_quote(current_cwd);
+    let mut new_cwd = current_cwd.to_owned();
+
+    let remote_shell = match cmd_name {
+        "pwd" => {
+            if !args.is_empty() {
+                return Ok(laravel::http::Json(serde_json::json!({
+                    "ok": false, "cwd": current_cwd, "output": "Penggunaan: pwd"
+                })));
+            }
+            format!("cd {quoted_cwd} && pwd -P")
+        }
+        "cd" => {
+            let target = args.first().copied().unwrap_or("/");
+            if args.len() > 1 {
+                return Ok(laravel::http::Json(serde_json::json!({
+                    "ok": false, "cwd": current_cwd, "output": "Penggunaan: cd <path>"
+                })));
+            }
+            format!("cd {quoted_cwd} && cd {} && pwd -P", shell_quote(target))
+        }
+        "ls" | "ll" => {
+            let mut flags: Vec<&str> = if cmd_name == "ll" { vec!["-lh"] } else { Vec::new() };
+            let mut target: Option<&str> = None;
+            for &arg in args {
+                if arg.starts_with('-') {
+                    if !matches!(arg, "-l" | "-a" | "-la" | "-al" | "-lh" | "-lah" | "-alh" | "-h") {
+                        return Ok(laravel::http::Json(serde_json::json!({
+                            "ok": false,
+                            "cwd": current_cwd,
+                            "output": format!("Flag '{arg}' tidak diizinkan. Gunakan: -l, -a, -la, -lh, -lah"),
+                        })));
+                    }
+                    flags.push(arg);
+                } else if target.is_none() {
+                    target = Some(arg);
+                } else {
+                    return Ok(laravel::http::Json(serde_json::json!({
+                        "ok": false, "cwd": current_cwd, "output": "Maksimal 1 target path untuk ls."
+                    })));
+                }
+            }
+            let flag_str = if flags.is_empty() {
+                "-la".to_owned()
+            } else {
+                flags.join(" ")
+            };
+            match target {
+                Some(t) => format!("cd {quoted_cwd} && ls {flag_str} {}", shell_quote(t)),
+                None => format!("cd {quoted_cwd} && ls {flag_str}"),
+            }
+        }
+        "du" => {
+            if args.len() > 1 {
+                return Ok(laravel::http::Json(serde_json::json!({
+                    "ok": false, "cwd": current_cwd, "output": "Penggunaan: du [path]"
+                })));
+            }
+            let target = args.first().copied().unwrap_or(".");
+            format!("cd {quoted_cwd} && du -sh {}", shell_quote(target))
+        }
+        "df" => {
+            if !args.is_empty() {
+                return Ok(laravel::http::Json(serde_json::json!({
+                    "ok": false, "cwd": current_cwd, "output": "Penggunaan: df"
+                })));
+            }
+            "df -h".to_owned()
+        }
+        "stat" | "head" | "tail" => {
+            if args.len() != 1 {
+                return Ok(laravel::http::Json(serde_json::json!({
+                    "ok": false,
+                    "cwd": current_cwd,
+                    "output": format!("Penggunaan: {cmd_name} <path>"),
+                })));
+            }
+            let target = shell_quote(args[0]);
+            match cmd_name {
+                "stat" => format!("cd {quoted_cwd} && stat {target}"),
+                "head" => format!("cd {quoted_cwd} && head -n 50 {target}"),
+                _ => format!("cd {quoted_cwd} && tail -n 50 {target}"),
+            }
+        }
+        other => {
+            return Ok(laravel::http::Json(serde_json::json!({
+                "ok": false,
+                "cwd": current_cwd,
+                "output": format!("Perintah '{other}' tidak diizinkan (mode read-only). Ketik 'help' untuk daftar perintah."),
+            })));
+        }
+    };
+
+    let ip = detect_client_ip(input.request()).ip;
+    AuditLog::record(
+        Some(user.id),
+        "transfers.terminal",
+        "server",
+        Some(server.id.to_string()),
+        Some(serde_json::json!({
+            "cwd": current_cwd,
+            "command": raw_cmd,
+        })),
+        Some(ip),
+    )
+    .await?;
+
+    match run_readonly_shell(&server, &remote_shell).await {
+        Ok(out) => {
+            let output_text = if cmd_name == "cd" {
+                let resolved = out.lines().last().unwrap_or(current_cwd).trim();
+                if !resolved.is_empty() {
+                    new_cwd = resolved.to_owned();
+                }
+                String::new()
+            } else {
+                out
+            };
+            Ok(laravel::http::Json(serde_json::json!({
+                "ok": true,
+                "cwd": new_cwd,
+                "output": output_text,
+            })))
+        }
+        Err(err) => Ok(laravel::http::Json(serde_json::json!({
+            "ok": false,
+            "cwd": current_cwd,
+            "output": err,
+        }))),
+    }
+}
+
 pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Page> {
     ensure_transfers_authorized(&user).await?;
+    user.ensure_server_access(server.id).await?;
 
     let (catalog, host_error) = match list_catalog(&server).await {
         Ok(catalog) => (catalog, None),

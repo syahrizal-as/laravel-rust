@@ -100,8 +100,14 @@ pub async fn index(
         query = query.filter(Alert::rule_code.eq(rule_code));
     }
 
-    let alerts = query.limit(100).get().await?;
-    let servers = Server::query().order_by(Server::label.asc()).get().await?;
+    let workspace_ids = user.filter_server_ids().await?;
+
+    let mut alerts = query.limit(100).get().await?;
+    let mut servers = Server::query().order_by(Server::label.asc()).get().await?;
+    if let Some(ref ids) = workspace_ids {
+        alerts.retain(|a| ids.contains(&a.server_id));
+        servers.retain(|s| ids.contains(&s.id));
+    }
 
     let can_view_logs = user.has_role("owner").await? || user.has_role("operator").await?;
     let app_logs = if can_view_logs {
@@ -139,6 +145,7 @@ pub async fn index(
 
 pub async fn show(Authenticated(user): Authenticated<User>, alert: Alert) -> laravel::Result<Page> {
     user.authorize(AlertPolicy::view, &alert).await?;
+    user.ensure_server_access(alert.server_id).await?;
 
     let server = Server::find(alert.server_id).await?;
     let occurrences = AlertOccurrence::query()

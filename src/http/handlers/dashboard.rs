@@ -71,24 +71,35 @@ struct TelemetryPoint {
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     user.authorize(RbacPolicy::view_dashboard, ()).await?;
 
-    let servers = Server::query()
+    let workspace_ids = user.filter_server_ids().await?;
+
+    let mut servers = Server::query()
         .filter(Server::lifecycle_status.ne("retired"))
         .order_by(Server::label.asc())
         .get()
         .await?;
+    if let Some(ref ids) = workspace_ids {
+        servers.retain(|s| ids.contains(&s.id));
+    }
 
-    let open_alerts = Alert::query()
+    let mut open_alerts = Alert::query()
         .filter(Alert::state.ne("resolved"))
         .order_by(Alert::last_seen_at.desc())
         .get()
         .await?;
+    if let Some(ref ids) = workspace_ids {
+        open_alerts.retain(|a| ids.contains(&a.server_id));
+    }
 
-    let recent_recoveries = Alert::query()
+    let mut recent_recoveries = Alert::query()
         .filter(Alert::state.eq("resolved"))
         .order_by(Alert::resolved_at.desc())
         .limit(5)
         .get()
         .await?;
+    if let Some(ref ids) = workspace_ids {
+        recent_recoveries.retain(|a| ids.contains(&a.server_id));
+    }
 
     let mut fleet_cards = Vec::with_capacity(servers.len());
     let mut total_critical = 0usize;
@@ -274,7 +285,14 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .get()
         .await?
         .into_iter()
-        .filter(|p| p.metrics.get("load_avg").is_some() || p.metrics.get("memory").is_some())
+        .filter(|p| {
+            if let Some(ref ids) = workspace_ids
+                && !ids.contains(&p.server_id)
+            {
+                return false;
+            }
+            p.metrics.get("load_avg").is_some() || p.metrics.get("memory").is_some()
+        })
         .map(|p| {
             let total = p.metrics["memory"]["total_mb"].as_f64().unwrap_or(0.0);
             let avail = p.metrics["memory"]["available_mb"].as_f64().unwrap_or(0.0);

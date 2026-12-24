@@ -41,6 +41,7 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/ops/run", ops::run);
         route.get("/servers/{server}/transfers", transfers::index);
         route.post("/servers/{server}/transfers", transfers::store);
+        route.post("/servers/{server}/transfers/terminal", transfers::terminal);
         route.get("/servers/{server}/transfers/current", transfers::show);
         route.delete("/servers/{server}/transfers/current", transfers::destroy);
         route.post("/servers/{server}/transfers/sources", transfer_sources::store);
@@ -102,8 +103,10 @@ pub fn routes(route: &mut Router) {
         route.get("/access/whitelist", access::whitelist);
         route.post("/access/unban", access::unban);
         route.post("/access/rules", access::store_rule);
+        route.post("/access/rules/bulk-delete", access::bulk_destroy_rules);
         route.delete("/access/rules/{access_rule}", access::destroy_rule);
         route.post("/access/whitelist/delete", access::delete_whitelist_rule);
+        route.post("/access/whitelist/delete-bulk", access::delete_whitelist_rules_bulk);
         route.post("/access/whitelist/delete-all", access::delete_all_whitelist_rules);
         route.post(
             "/access/change-requests/{change_request}/approve",

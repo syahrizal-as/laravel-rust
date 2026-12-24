@@ -142,7 +142,7 @@ fn format_bucket_label_wib(unix_secs: i64, daily: bool) -> String {
     }
 }
 
-async fn build_threat_hunting_data(range: &str) -> laravel::Result<ThreatHuntingData> {
+async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -> laravel::Result<ThreatHuntingData> {
     let (range_norm, total_hours, num_buckets, daily) = match range {
         "7d" => ("7d", 24_i64 * 7, 7_usize, true),
         "30d" => ("30d", 24_i64 * 30, 10_usize, true),
@@ -156,33 +156,45 @@ async fn build_threat_hunting_data(range: &str) -> laravel::Result<ThreatHunting
     let span_secs = (now_secs - cutoff_secs).max(1);
     let bucket_secs = (span_secs / num_buckets as i64).max(1);
 
-    let servers = Server::query()
+    let mut servers = Server::query()
         .filter(Server::lifecycle_status.ne("retired"))
         .order_by(Server::label.asc())
         .get()
         .await?;
+    if let Some(ids) = workspace_ids {
+        servers.retain(|s| ids.contains(&s.id));
+    }
     let server_map: HashMap<i64, String> = servers.iter().map(|s| (s.id, s.label.clone())).collect();
 
-    let alerts_raw = Alert::query()
+    let mut alerts_raw = Alert::query()
         .filter(Alert::last_seen_at.ge(cutoff.clone()))
         .order_by(Alert::last_seen_at.desc())
         .limit(150)
         .get()
         .await?;
+    if let Some(ids) = workspace_ids {
+        alerts_raw.retain(|a| ids.contains(&a.server_id));
+    }
 
-    let domain_events_raw = DomainEvent::query()
+    let mut domain_events_raw = DomainEvent::query()
         .filter(DomainEvent::received_at.ge(cutoff.clone()))
         .order_by(DomainEvent::occurred_at.desc())
         .limit(300)
         .get()
         .await?;
+    if let Some(ids) = workspace_ids {
+        domain_events_raw.retain(|e| ids.contains(&e.server_id));
+    }
 
-    let access_events_raw = AccessEvent::query()
+    let mut access_events_raw = AccessEvent::query()
         .filter(AccessEvent::created_at.ge(cutoff.clone()))
         .order_by(AccessEvent::created_at.desc())
         .limit(150)
         .get()
         .await?;
+    if let Some(ids) = workspace_ids {
+        access_events_raw.retain(|e| ids.contains(&e.server_id));
+    }
 
     // Pull SSH failed_recent from latest probes per active server
     let mut ssh_failed_recent: i64 = 0;
@@ -442,7 +454,8 @@ pub async fn show_public(Query(query): Query<SecurityPostureQuery>, request: Req
         && u.authorize(RbacPolicy::view_dashboard, ()).await.is_ok()
     {
         let range = query.range.as_deref().unwrap_or("24h");
-        let threat_hunting = build_threat_hunting_data(range).await?;
+        let workspace_ids = u.filter_server_ids().await?;
+        let threat_hunting = build_threat_hunting_data(range, workspace_ids.as_deref()).await?;
         return Ok(inertia::render(
             "SecurityPosture",
             props! {
@@ -454,12 +467,15 @@ pub async fn show_public(Query(query): Query<SecurityPostureQuery>, request: Req
     Ok(inertia::render("SecurityPosture", props! {}))
 }
 
-async fn collect_discovered_domains() -> laravel::Result<Vec<DiscoveredDomainOption>> {
-    let servers = Server::query()
+async fn collect_discovered_domains(workspace_ids: Option<&[i64]>) -> laravel::Result<Vec<DiscoveredDomainOption>> {
+    let mut servers = Server::query()
         .filter(Server::lifecycle_status.ne("retired"))
         .order_by(Server::label.asc())
         .get()
         .await?;
+    if let Some(ids) = workspace_ids {
+        servers.retain(|s| ids.contains(&s.id));
+    }
 
     let mut seen = BTreeSet::new();
     let mut options = Vec::new();
@@ -514,7 +530,8 @@ async fn collect_discovered_domains() -> laravel::Result<Vec<DiscoveredDomainOpt
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     user.authorize(ServerPolicy::view_any, ()).await?;
-    let discovered_domains = collect_discovered_domains().await?;
+    let workspace_ids = user.filter_server_ids().await?;
+    let discovered_domains = collect_discovered_domains(workspace_ids.as_deref()).await?;
 
     Ok(inertia::render(
         "SecurityScanner/Index",
@@ -560,7 +577,8 @@ pub async fn scan(
     )
     .await?;
 
-    let discovered_domains = collect_discovered_domains().await?;
+    let workspace_ids = user.filter_server_ids().await?;
+    let discovered_domains = collect_discovered_domains(workspace_ids.as_deref()).await?;
 
     Ok(inertia::render(
         "SecurityScanner/Index",

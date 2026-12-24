@@ -160,7 +160,10 @@ pub async fn index(
         query = query.filter(Server::collector_type.eq(collector_type));
     }
 
-    let servers = query.get().await?;
+    let mut servers = query.get().await?;
+    if let Some(workspace_ids) = user.filter_server_ids().await? {
+        servers.retain(|s| workspace_ids.contains(&s.id));
+    }
     let can_manage = user.has_permission("servers.manage").await?;
 
     Ok(inertia::render(

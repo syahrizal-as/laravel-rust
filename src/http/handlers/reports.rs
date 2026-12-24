@@ -9,7 +9,10 @@ use crate::models::{RbacPolicy, User};
 pub async fn weekly(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     user.authorize(RbacPolicy::view_reports, ()).await?;
 
-    let report = build_weekly_report().await?;
+    let mut report = build_weekly_report().await?;
+    if let Some(workspace_ids) = user.filter_server_ids().await? {
+        report.servers.retain(|row| workspace_ids.contains(&row.server_id));
+    }
     let mut all_ips: Vec<String> = Vec::new();
     for row in &report.servers {
         all_ips.extend(row.fail2ban_banned_ips.iter().cloned());

@@ -11,8 +11,16 @@ interface UserItem {
     email: string;
     status: string;
     roles: string[];
+    workspace_server_ids: number[];
     last_login_at: string | null;
     created_at: string;
+}
+
+interface WorkspaceServerOption {
+    id: number;
+    label: string;
+    hostname: string;
+    lifecycle_status: string;
 }
 
 interface RoleItem {
@@ -53,6 +61,7 @@ interface MonitoringRunItem {
 
 interface AccessControlProps {
     users: UserItem[];
+    servers: WorkspaceServerOption[];
     currentUserId: number;
     roles: RoleItem[];
     permissions: PermissionItem[];
@@ -80,6 +89,7 @@ function formatWib(raw: string | null | undefined): string {
 
 export default function AccessControlIndex({
     users,
+    servers,
     currentUserId,
     roles,
     permissions,
@@ -167,6 +177,7 @@ export default function AccessControlIndex({
         password: '',
         role: roles[0]?.name ?? 'operator',
         status: 'active',
+        server_ids: [] as number[],
     });
 
     const editForm = useForm({
@@ -175,14 +186,18 @@ export default function AccessControlIndex({
         password: '',
         role: 'operator',
         status: 'active',
+        server_ids: [] as number[],
     });
+
+    const toggleServerSelection = (current: number[], serverId: number): number[] =>
+        current.includes(serverId) ? current.filter((id) => id !== serverId) : [...current, serverId];
 
     const submitCreate = (e: FormEvent) => {
         e.preventDefault();
         createForm.post('/access-control/users', {
             preserveScroll: true,
             onSuccess: () => {
-                createForm.reset('name', 'email', 'password');
+                createForm.reset('name', 'email', 'password', 'server_ids');
                 setShowCreate(false);
             },
         });
@@ -197,6 +212,7 @@ export default function AccessControlIndex({
             password: '',
             role: u.roles[0] ?? 'operator',
             status: u.status,
+            server_ids: [...(u.workspace_server_ids ?? [])],
         });
         editForm.clearErrors();
     };
@@ -572,6 +588,53 @@ export default function AccessControlIndex({
                                             {createForm.processing ? 'Saving...' : 'Create'}
                                         </button>
                                     </div>
+                                    <div className="md:col-span-5 border-t border-slate-200 pt-3 dark:border-slate-800">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                                                User Workspace (Server)
+                                                <span className="ml-2 font-normal text-slate-400">
+                                                    — Kosongkan untuk akses semua server
+                                                </span>
+                                            </label>
+                                            {createForm.data.server_ids.length > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => createForm.setData('server_ids', [])}
+                                                    className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                                                >
+                                                    Reset (Semua Server)
+                                                </button>
+                                            )}
+                                        </div>
+                                        <div className="mt-2 grid max-h-40 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
+                                            {servers.map((srv) => {
+                                                const checked = createForm.data.server_ids.includes(srv.id);
+                                                return (
+                                                    <label
+                                                        key={srv.id}
+                                                        className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                                                            checked
+                                                                ? 'border-sky-500 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                                                                : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                                                        }`}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={checked}
+                                                            onChange={() =>
+                                                                createForm.setData(
+                                                                    'server_ids',
+                                                                    toggleServerSelection(createForm.data.server_ids, srv.id),
+                                                                )
+                                                            }
+                                                            className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                                                        />
+                                                        <span className="truncate font-medium">{srv.label}</span>
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
                                 </form>
                             )}
 
@@ -674,6 +737,53 @@ export default function AccessControlIndex({
                                             {editForm.processing ? 'Saving...' : 'Update'}
                                         </button>
                                     </div>
+                                    <div className="md:col-span-5 border-t border-sky-500/20 pt-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                                                User Workspace (Server)
+                                                <span className="ml-2 font-normal text-slate-400">
+                                                    — Kosongkan untuk akses semua server
+                                                </span>
+                                            </label>
+                                            {editForm.data.server_ids.length > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => editForm.setData('server_ids', [])}
+                                                    className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                                                >
+                                                    Reset (Semua Server)
+                                                </button>
+                                            )}
+                                        </div>
+                                        <div className="mt-2 grid max-h-40 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
+                                            {servers.map((srv) => {
+                                                const checked = editForm.data.server_ids.includes(srv.id);
+                                                return (
+                                                    <label
+                                                        key={srv.id}
+                                                        className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                                                            checked
+                                                                ? 'border-sky-500 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                                                                : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                                                        }`}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={checked}
+                                                            onChange={() =>
+                                                                editForm.setData(
+                                                                    'server_ids',
+                                                                    toggleServerSelection(editForm.data.server_ids, srv.id),
+                                                                )
+                                                            }
+                                                            className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                                                        />
+                                                        <span className="truncate font-medium">{srv.label}</span>
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
                                 </form>
                             )}
 
@@ -684,6 +794,7 @@ export default function AccessControlIndex({
                                             <th className="py-2.5 pr-4">Name</th>
                                             <th className="py-2.5 pr-4">Email</th>
                                             <th className="py-2.5 pr-4">Role</th>
+                                            <th className="py-2.5 pr-4">Workspace</th>
                                             <th className="py-2.5 pr-4">Status</th>
                                             <th className="py-2.5 pr-4">Last Login</th>
                                             <th className="py-2.5 text-right">Actions</th>
@@ -716,6 +827,32 @@ export default function AccessControlIndex({
                                                                 </span>
                                                             ))}
                                                         </div>
+                                                    </td>
+                                                    <td className="py-2.5 pr-4">
+                                                        {!u.workspace_server_ids || u.workspace_server_ids.length === 0 ? (
+                                                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                                                Semua Server
+                                                            </span>
+                                                        ) : (
+                                                            <div className="flex flex-wrap gap-1">
+                                                                {u.workspace_server_ids.slice(0, 3).map((sid) => {
+                                                                    const srv = servers.find((s) => s.id === sid);
+                                                                    return (
+                                                                        <span
+                                                                            key={sid}
+                                                                            className="rounded bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                                                                        >
+                                                                            {srv ? srv.label : `#${sid}`}
+                                                                        </span>
+                                                                    );
+                                                                })}
+                                                                {u.workspace_server_ids.length > 3 && (
+                                                                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                                                        +{u.workspace_server_ids.length - 3} lainnya
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     <td className="py-2.5 pr-4 text-xs">
                                                         <span

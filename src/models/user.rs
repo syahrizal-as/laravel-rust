@@ -114,6 +114,61 @@ impl User {
 
         Ok(())
     }
+
+    pub async fn workspace_server_ids(&self) -> laravel::Result<Vec<i64>> {
+        let user_id = self.id;
+        db::query!(
+            "SELECT server_id
+             FROM user_workspaces
+             WHERE user_id = {user_id}
+             ORDER BY server_id ASC"
+        )
+        .select_as::<i64>()
+        .await
+    }
+
+    pub async fn sync_workspace_servers(&self, server_ids: &[i64]) -> laravel::Result<()> {
+        let user_id = self.id;
+        db::query!("DELETE FROM user_workspaces WHERE user_id = {user_id}")
+            .delete()
+            .await?;
+
+        let mut seen = std::collections::HashSet::new();
+        for &server_id in server_ids {
+            if server_id <= 0 || !seen.insert(server_id) {
+                continue;
+            }
+            db::query!(
+                "INSERT INTO user_workspaces (user_id, server_id)
+                 SELECT {user_id}, id FROM servers WHERE id = {server_id}
+                 ON CONFLICT (user_id, server_id) DO NOTHING"
+            )
+            .insert()
+            .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Returns `None` when the user has no workspace restrictions (can see all servers),
+    /// or `Some(ids)` when restricted to specific server IDs.
+    pub async fn filter_server_ids(&self) -> laravel::Result<Option<Vec<i64>>> {
+        let ids = self.workspace_server_ids().await?;
+        if ids.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(ids))
+        }
+    }
+
+    pub async fn ensure_server_access(&self, server_id: i64) -> laravel::Result<()> {
+        if let Some(ids) = self.filter_server_ids().await?
+            && !ids.contains(&server_id)
+        {
+            return Err(laravel::abort(403));
+        }
+        Ok(())
+    }
 }
 
 #[factory(User)]

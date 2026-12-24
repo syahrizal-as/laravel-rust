@@ -91,24 +91,36 @@ impl ServerPolicy {
         user.has_permission("servers.view").await
     }
 
-    pub async fn view(user: &User, _server: &Server) -> laravel::Result<bool> {
-        user.has_permission("servers.view").await
+    pub async fn view(user: &User, server: &Server) -> laravel::Result<bool> {
+        if !user.has_permission("servers.view").await? {
+            return Ok(false);
+        }
+        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
     }
 
     pub async fn create(user: &User) -> laravel::Result<bool> {
         user.has_permission("servers.manage").await
     }
 
-    pub async fn update(user: &User, _server: &Server) -> laravel::Result<bool> {
-        user.has_permission("servers.manage").await
+    pub async fn update(user: &User, server: &Server) -> laravel::Result<bool> {
+        if !user.has_permission("servers.manage").await? {
+            return Ok(false);
+        }
+        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
     }
 
-    pub async fn delete(user: &User, _server: &Server) -> laravel::Result<bool> {
-        user.has_permission("servers.manage").await
+    pub async fn delete(user: &User, server: &Server) -> laravel::Result<bool> {
+        if !user.has_permission("servers.manage").await? {
+            return Ok(false);
+        }
+        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
     }
 
-    pub async fn manage_maintenance(user: &User, _server: &Server) -> laravel::Result<bool> {
-        user.has_permission("maintenance.manage").await
+    pub async fn manage_maintenance(user: &User, server: &Server) -> laravel::Result<bool> {
+        if !user.has_permission("maintenance.manage").await? {
+            return Ok(false);
+        }
+        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
     }
 }
 
