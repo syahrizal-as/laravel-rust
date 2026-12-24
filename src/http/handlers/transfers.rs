@@ -40,9 +40,9 @@ async fn ensure_transfers_authorized(user: &User) -> laravel::Result<()> {
     Err(laravel::abort(403))
 }
 
-/// Choosing which folders and Google accounts are usable is reserved for the owner.
+/// Choosing which folders and Google accounts are usable requires `owner` role or `transfers.manage`.
 pub(super) async fn ensure_transfer_settings_owner(user: &User) -> laravel::Result<()> {
-    if user.has_role("owner").await? {
+    if user.has_role("owner").await? || user.has_permission("transfers.manage").await? {
         return Ok(());
     }
     Err(laravel::abort(403))
@@ -295,6 +295,8 @@ pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> 
         .get()
         .await?;
 
+    let can_manage_settings = user.has_role("owner").await? || user.has_permission("transfers.manage").await?;
+
     Ok(inertia::render(
         "Servers/Transfers",
         props! {
@@ -302,7 +304,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> 
             catalog,
             hostError => host_error,
             runs,
-            isOwner => user.has_role("owner").await?,
+            isOwner => can_manage_settings,
             pendingRequests => pending_requests,
         },
     ))

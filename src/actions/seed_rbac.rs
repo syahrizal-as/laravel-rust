@@ -31,6 +31,7 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("access.manage", "Manage self-service trusted IP and fail2ban unban"),
     ("ops.run", "Run restricted Git ops (status, log, pull) via gateway"),
     ("transfers.run", "Move allowlisted server files to cloud storage"),
+    ("transfers.manage", "Manage transfer source folders and Google Drive remotes"),
 ];
 
 const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
@@ -51,6 +52,7 @@ const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
             "access.manage",
             "ops.run",
             "transfers.run",
+            "transfers.manage",
         ],
     ),
     (
