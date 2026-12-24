@@ -7,6 +7,28 @@ set -euo pipefail
 
 cmd="${SSH_ORIGINAL_COMMAND:-}"
 
+# Read-only explorer terminal (JagaServer "Safe Read-Only Terminal").
+# Accepts ONLY the exact command shapes built by
+# src/http/handlers/transfers.rs::terminal(); anything else is refused.
+# Paths arrive already single-quoted by the backend, so a literal quote inside a
+# path appears as the four-character sequence '\'' — normalise it to a
+# placeholder first so quoted paths stay opaque while still being matched.
+readonly_shell_allowed() {
+    local LC_ALL=C
+    local raw="${1:-}" probe q
+    [[ -z "$raw" ]] && return 1
+    # Control characters (newlines included) never belong in a path.
+    [[ "$raw" == *[[:cntrl:]]* ]] && return 1
+    probe="${raw//"'\\''"/$'\001'}"
+    q="'[^']*'"
+    [[ "$probe" == "df -h" ]] && return 0
+    [[ "$probe" =~ ^cd\ ${q}\ \&\&\ pwd\ -P$ ]] && return 0
+    [[ "$probe" =~ ^cd\ ${q}\ \&\&\ cd\ ${q}\ \&\&\ pwd\ -P$ ]] && return 0
+    [[ "$probe" =~ ^cd\ ${q}\ \&\&\ ls([[:space:]]-[A-Za-z]+){1,8}([[:space:]]${q})?$ ]] && return 0
+    [[ "$probe" =~ ^cd\ ${q}\ \&\&\ (du\ -sh|stat|head\ -n\ 50|tail\ -n\ 50)\ ${q}$ ]] && return 0
+    return 1
+}
+
 case "$cmd" in
     "snapshot"|"/usr/local/sbin/sentinel-collector snapshot")
         exec /usr/local/sbin/sentinel-collector snapshot
@@ -89,6 +111,11 @@ case "$cmd" in
         exec sudo -n /usr/local/sbin/sentinel-transfer start "$source" "$remote" "$list" "$from" "$to" "$mode"
         ;;
     *)
+        # Read-only explorer: only the whitelisted command shapes above, run as
+        # sentinel_ro (no sudo), never as root.
+        if readonly_shell_allowed "$cmd"; then
+            exec bash -c "$cmd"
+        fi
         echo '{"ok":false,"error":"Command not permitted by sentinel-gateway"}'
         exit 65
         ;;

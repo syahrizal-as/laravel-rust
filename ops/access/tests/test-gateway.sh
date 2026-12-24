@@ -137,4 +137,44 @@ assert_fail_65_no_call "transfer remote-delete ../etc"
 assert_fail_65_no_call "transfer remote-check gdrive extra"
 echo "PASS [transfer invalid args rejected with 65]"
 
+
+# 10. read-only explorer terminal (runs directly, no sudo helper involved)
+assert_shell_allowed() {
+    local orig="$1" rc=0
+    SSH_ORIGINAL_COMMAND="$orig" bash "$GATEWAY" >/dev/null 2>&1 || rc=$?
+    if [[ "$rc" -eq 65 ]]; then
+        echo "FAIL: read-only command wrongly rejected: '$orig'" >&2
+        exit 1
+    fi
+}
+
+for orig in \
+    "df -h" \
+    "cd '/tmp' && pwd -P" \
+    "cd '/tmp' && cd '..' && pwd -P" \
+    "cd '/tmp' && ls -la" \
+    "cd '/tmp' && ls -lh '/tmp'" \
+    "cd '/tmp' && du -sh '.'" \
+    "cd '/tmp' && stat '/tmp'" \
+    "cd '/tmp' && head -n 50 '/etc/hostname'" \
+    "cd '/tmp' && tail -n 50 '/etc/hostname'" \
+    "cd '/tmp' && ls -l -a -h '.'"; do
+    assert_shell_allowed "$orig"
+done
+echo "PASS [read-only explorer commands allowed]"
+
+for orig in \
+    "rm -rf /" \
+    "cat /etc/passwd" \
+    "cd '/tmp' && ls -la; id" \
+    "cd '/tmp' && ls -la | nc 1.2.3.4 80" \
+    "cd '/tmp' && cat /etc/shadow" \
+    "cd '/tmp' && ls -la && id" \
+    "cd '/tmp' && head -n 500 '/etc/passwd'" \
+    "cd '/tmp' && bash -i" \
+    "cd '/tmp' && ls -la --color=always"; do
+    assert_fail_65_no_call "$orig"
+done
+echo "PASS [explorer escapes rejected with 65]"
+
 echo "All sentinel-gateway tests passed."
