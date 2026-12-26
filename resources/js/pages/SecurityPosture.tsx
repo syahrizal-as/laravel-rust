@@ -2,6 +2,7 @@ import { Head, Link, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import { AreaTrendChart, GaugeRing } from '../components/TelemetryCharts';
 import { type ThreatHuntingData, ThreatHuntingView } from '../components/ThreatHuntingView';
+import { LogoMark } from '../components/Logo';
 import { useTheme } from '../hooks/useTheme';
 import type { SharedProps } from '../types';
 
@@ -111,9 +112,7 @@ export default function SecurityPosture({ threatHunting }: { threatHunting?: Thr
             <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/90">
                 <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
                     <div className="flex items-center gap-3">
-                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-sky-500 font-mono text-xs font-bold text-white">
-                            JS
-                        </span>
+                        <LogoMark />
                         <div>
                             <div className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
                                 JagaServer

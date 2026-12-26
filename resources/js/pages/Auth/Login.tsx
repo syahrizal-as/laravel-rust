@@ -1,5 +1,6 @@
 import { Head, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
+import { LogoMark } from '../../components/Logo';
 import { useTheme } from '../../hooks/useTheme';
 
 const HIGHLIGHTS = [
@@ -116,7 +117,8 @@ export default function Login() {
                             Read-Only Observability Platform
                         </div>
 
-                        <h1 className="mt-5 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                        <h1 className="mt-5 flex items-center gap-3 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                            <LogoMark className="h-11 w-11" />
                             JagaServer
                         </h1>
                         <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
