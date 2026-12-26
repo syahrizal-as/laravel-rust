@@ -1,4 +1,5 @@
 use laravel::auth::Authenticated;
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
@@ -13,6 +14,12 @@ pub struct TrafficQuery {
     opened_at: Option<Timestamp>,
     #[default]
     attacks_only: bool,
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Page> {
+    user.authorize(ServerPolicy::view, &server).await?;
+
+    Ok(inertia::render("Servers/Traffic", props! { server }))
 }
 
 pub async fn show(

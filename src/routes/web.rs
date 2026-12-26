@@ -38,6 +38,7 @@ pub fn routes(route: &mut Router) {
         route.delete("/servers/{server}/endpoints/{endpoint}", server_endpoints::destroy);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/probe", server_probes::store);
+        route.get("/servers/{server}/traffic", server_traffic::index);
         route.get("/servers/{server}/ops", ops::index);
         route.post("/servers/{server}/ops/run", ops::run);
         route.get("/servers/{server}/transfers", transfers::index);

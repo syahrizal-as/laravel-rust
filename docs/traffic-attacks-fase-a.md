@@ -168,6 +168,14 @@ Semua endpoint memakai sesi login dan `ServerPolicy::view`. Route-nya ada di `sr
 - `filter[path]` mencari sebagian teks, sedangkan `filter[ip]` harus persis. Verdict atau preset yang tidak dikenal ditolak dengan 422, supaya filter yang salah ketik tidak menampilkan semua data.
 - Endpoint `events` dan CSV memuat IP lengkap untuk investigasi, dan bisa dibuka oleh siapa pun yang boleh melihat server tersebut.
 
-## 8. Catatan untuk fase berikutnya
+## 8. Halaman Traffic (Fase C)
+
+Route: `GET /servers/{server}/traffic`, dibuka dari tombol "Traffic" di halaman detail server.
+
+- Globe memakai `three` dan `@react-three/fiber`, dan baru diunduh saat mode 3D dibuka. `drei` tidak dipasang karena `OrbitControls` bawaan `three` sudah cukup. Tanpa WebGL, halaman otomatis memakai peta 2D.
+- Titik samar menandai semua negara dalam rentang. Cincin berdenyut hanya muncul untuk negara yang punya request baru sejak polling sebelumnya (12 detik).
+- Data peta berasal dari Natural Earth (domain publik) dan disimpan di `resources/js/data/`.
+
+## 9. Catatan untuk fase berikutnya
 
 - **Fase D:** arti "Manual check" di JagaServer masih perlu ditentukan.

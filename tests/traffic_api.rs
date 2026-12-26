@@ -346,3 +346,20 @@ async fn export_applies_the_filters_and_neutralizes_formulas(app: Application) {
     assert_eq!(csv.lines().count(), 2);
     assert!(csv.contains(r#""Telkom, PT","GET","/.env","403","checked","'=HYPERLINK(""http://evil.test"")""#));
 }
+
+#[laravel::test]
+async fn traffic_page_opens_only_for_users_who_can_view_the_server(app: Application) {
+    let user = viewer().await;
+    let outsider = create!(User::factory() {}).await.unwrap();
+    let server = create!(Server::factory() {}).await.unwrap();
+    let uri = format!("/servers/{}/traffic", server.id);
+
+    app.get(uri.clone())
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Traffic")
+        .has("server");
+    app.get(uri).acting_as(&outsider).await.assert_status(403);
+}

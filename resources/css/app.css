@@ -14,3 +14,26 @@
         'Segoe UI Symbol', 'Noto Color Emoji';
     --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
 }
+
+@theme {
+    --animate-row-in: row-in 0.5s ease-out;
+    --animate-map-pulse: map-pulse 1.8s ease-out 5 both;
+
+    @keyframes row-in {
+        from {
+            opacity: 0;
+            transform: translateY(-6px);
+        }
+    }
+
+    @keyframes map-pulse {
+        from {
+            opacity: 0.9;
+            transform: scale(1);
+        }
+        to {
+            opacity: 0;
+            transform: scale(5);
+        }
+    }
+}
