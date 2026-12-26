@@ -16,10 +16,10 @@ pub struct EventsQuery {
     group: bool,
     #[default = 1]
     #[validate(min_value(1))]
-    page: u64,
+    pub page: u64,
     #[default = 50]
     #[validate(min_value(1), max_value(200))]
-    per_page: u64,
+    pub per_page: u64,
 }
 
 // Text rather than enums, because an ignored filter would show or export unrelated requests...
@@ -28,6 +28,8 @@ pub struct EventsQuery {
 struct FilterInput {
     path: Option<String>,
     ip: Option<String>,
+    domain: Option<String>,
+    asn: Option<i64>,
     country: Option<String>,
     verdict: Option<String>,
     preset: Option<String>,
@@ -51,6 +53,8 @@ impl EventsQuery {
         Ok(EventFilters {
             path: self.filter.path.clone(),
             ip: self.filter.ip.clone(),
+            domain: self.filter.domain.clone(),
+            asn: self.filter.asn,
             country: self.filter.country.clone(),
             verdict: self.filter.verdict.clone(),
             preset,

@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
 use laravel::db::{self, Builder, Condition, col};
+use laravel::model::create;
 use laravel::prelude::*;
 use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::geolite::continent_of;
-use crate::models::RawRequestEvent;
+use crate::models::{EventCheck, RawRequestEvent};
 
 const HARMFUL_PATHS: &str = r"/\.(git|env|aws|ssh)|/wp-config|/phpmyadmin|/vendor/phpunit|/cgi-bin/|/etc/passwd|\.\./|%2e%2e|\.(sql|bak)$|^/xmlrpc\.php$";
 const LOGIN_PATHS: &str =
@@ -62,10 +63,12 @@ pub enum QuickFilter {
     LoggedOnly,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub struct EventFilters {
     pub path: Option<String>,
     pub ip: Option<String>,
+    pub domain: Option<String>,
+    pub asn: Option<i64>,
     pub country: Option<String>,
     pub verdict: Option<String>,
     pub preset: Option<QuickFilter>,
@@ -100,6 +103,8 @@ struct LiveRequest {
     domain: String,
     masked_ip: String,
     country_code: Option<String>,
+    asn_number: Option<i64>,
+    asn_org: Option<String>,
     method: String,
     path: String,
     status: i16,
@@ -157,6 +162,24 @@ struct EventGroup {
     asn_org: Option<String>,
     count: i64,
     last_seen: Timestamp,
+}
+
+#[derive(Serialize, db::FromRow)]
+pub struct FlaggedEvent {
+    id: i64,
+    ip: String,
+    path: String,
+    verdict: String,
+    domain: String,
+    method: String,
+    status: i16,
+    country_code: Option<String>,
+    asn_number: Option<i64>,
+    asn_org: Option<String>,
+    count: i64,
+    last_seen: Timestamp,
+    flagged_at: Timestamp,
+    flagged_by: Option<String>,
 }
 
 pub async fn traffic_overview(
@@ -248,16 +271,7 @@ pub async fn list_events(
     let matching_requests = matching().count().await?;
 
     let events = if group {
-        matching()
-            .select([db::raw!(
-                "ip, path, verdict,
-                 (array_agg(domain ORDER BY occurred_at DESC, id DESC))[1] AS domain,
-                 (array_agg(method ORDER BY occurred_at DESC, id DESC))[1] AS method,
-                 (array_agg(status ORDER BY occurred_at DESC, id DESC))[1] AS status,
-                 max(country_code) AS country_code, max(asn_number) AS asn_number, max(asn_org) AS asn_org,
-                 count(*) AS count, max(occurred_at) AS last_seen"
-            )])
-            .group_by(["ip", "path", "verdict"])
+        grouped(matching())
     } else {
         matching().select([db::raw!(
             "ip, path, verdict, domain, method, status, country_code, asn_number, asn_org,
@@ -289,11 +303,79 @@ pub async fn list_events(
     })
 }
 
+/// Sets an event aside for a manual check, or refreshes its copy. False when no such event is left.
+pub async fn flag_event(server_id: i64, user_id: i64, ip: &str, path: &str, verdict: &str) -> laravel::Result<bool> {
+    let event: Option<EventGroup> = grouped(
+        events_in(server_id, TrafficRange::TwoDays)
+            .filter(col("ip").eq(ip))
+            .filter(col("path").eq(path))
+            .filter(col("verdict").eq(verdict)),
+    )
+    .first()
+    .await?;
+    let Some(event) = event else {
+        return Ok(false);
+    };
+
+    EventCheck::update_or_create(
+        EventCheck::server_id.eq(server_id)
+            & EventCheck::ip.eq(ip)
+            & EventCheck::path.eq(path)
+            & EventCheck::verdict.eq(verdict),
+        create!(EventCheck {
+            server_id,
+            user_id: Some(user_id),
+            ip: event.ip,
+            path: event.path,
+            verdict: event.verdict,
+            domain: event.domain,
+            method: event.method,
+            status: event.status,
+            country_code: event.country_code,
+            asn_number: event.asn_number,
+            asn_org: event.asn_org,
+            request_count: event.count,
+            last_seen: event.last_seen,
+            flagged_at: laravel::now(),
+        }),
+    )
+    .await?;
+
+    Ok(true)
+}
+
+pub async fn list_event_checks(server_id: i64) -> laravel::Result<Vec<FlaggedEvent>> {
+    db::table("event_checks as c")
+        .left_join("users as u", col("u.id").eq(col("c.user_id")))
+        .filter(col("c.server_id").eq(server_id))
+        .select([
+            "c.id",
+            "c.ip",
+            "c.path",
+            "c.verdict",
+            "c.domain",
+            "c.method",
+            "c.status",
+            "c.country_code",
+            "c.asn_number",
+            "c.asn_org",
+            "c.request_count as count",
+            "c.last_seen",
+            "c.flagged_at",
+            "u.name as flagged_by",
+        ])
+        .order_by(col("c.flagged_at").desc())
+        .get()
+        .await
+}
+
 /// Raw requests of one server that match the filters, shared by the event list and its CSV export.
 pub fn matching_events(server_id: i64, range: TrafficRange, filters: &EventFilters) -> Builder {
     events_in(server_id, range)
         .filter(filters.path.as_deref().map(|path| col("path").contains(path)))
         .filter(filters.ip.as_deref().map(|ip| col("ip").eq(ip)))
+        .filter(filters.domain.as_deref().map(|domain| col("domain").eq(domain)))
+        .filter(filters.asn.map(|asn| col("asn_number").eq(asn)))
         .filter(
             filters
                 .country
@@ -312,6 +394,21 @@ fn events_in(server_id: i64, range: TrafficRange) -> Builder {
     db::table("raw_request_events")
         .filter(col("server_id").eq(server_id))
         .filter(col("occurred_at").ge(range.since()))
+}
+
+fn grouped(query: Builder) -> Builder {
+    query
+        .select([db::raw!(
+            "ip, path, verdict,
+             (array_agg(domain ORDER BY occurred_at DESC, id DESC))[1] AS domain,
+             (array_agg(method ORDER BY occurred_at DESC, id DESC))[1] AS method,
+             (array_agg(status ORDER BY occurred_at DESC, id DESC))[1] AS status,
+             (array_agg(country_code ORDER BY occurred_at DESC, id DESC))[1] AS country_code,
+             (array_agg(asn_number ORDER BY occurred_at DESC, id DESC))[1] AS asn_number,
+             (array_agg(asn_org ORDER BY occurred_at DESC, id DESC))[1] AS asn_org,
+             count(*) AS count, max(occurred_at) AS last_seen"
+        )])
+        .group_by(["ip", "path", "verdict"])
 }
 
 /// Without a WAF, an attack is a request that was refused or that probes a sensitive path.
@@ -400,6 +497,8 @@ impl From<RawRequestEvent> for LiveRequest {
             domain: event.domain,
             masked_ip: mask_ip(&event.ip),
             country_code: event.country_code,
+            asn_number: event.asn_number,
+            asn_org: event.asn_org,
             method: event.method,
             path: event.path,
             status: event.status,

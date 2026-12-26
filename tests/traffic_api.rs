@@ -1,5 +1,5 @@
 use app::actions::seed_rbac;
-use app::models::{RawRequestEvent, Server, User};
+use app::models::{EventCheck, EventView, RawRequestEvent, Server, User};
 use laravel::db::{self, values};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -362,4 +362,111 @@ async fn traffic_page_opens_only_for_users_who_can_view_the_server(app: Applicat
         .component("Servers/Traffic")
         .has("server");
     app.get(uri).acting_as(&outsider).await.assert_status(403);
+}
+
+#[laravel::test]
+async fn attack_pages_open_only_for_users_who_can_view_the_server(app: Application) {
+    let user = viewer().await;
+    let outsider = create!(User::factory() {}).await.unwrap();
+    let server = create!(Server::factory() {}).await.unwrap();
+    visit(&server, Visit::default()).await;
+
+    for (path, component) in [
+        ("attacks", "Servers/Attacks"),
+        ("events?filter[domain]=shop.test&filter[asn]=7713", "Servers/Events"),
+    ] {
+        let uri = format!("/servers/{}/{path}", server.id);
+        app.get(uri.clone())
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component(component)
+            .has("server");
+        app.get(uri).acting_as(&outsider).await.assert_status(403);
+    }
+
+    let count = async |filter: &str| {
+        get_json(&app, &user, format!("/api/servers/{}/events?{filter}", server.id)).await["matching_requests"].clone()
+    };
+    assert_eq!(count("filter[domain]=shop.test&filter[asn]=7713").await, 1);
+    assert_eq!(count("filter[domain]=blog.test").await, 0);
+    assert_eq!(count("filter[asn]=1").await, 0);
+}
+
+#[laravel::test]
+async fn a_flagged_event_outlives_the_raw_requests_until_it_is_removed(app: Application) {
+    let operator = viewer().await;
+    let viewer = create!(User::factory() {}).await.unwrap();
+    viewer.assign_role("viewer").await.unwrap();
+    operator.assign_role("operator").await.unwrap();
+    let server = create!(Server::factory() {}).await.unwrap();
+    let other = create!(Server::factory() {}).await.unwrap();
+    for minutes_ago in [5, 9] {
+        visit(
+            &server,
+            Visit {
+                path: "/.env",
+                status: 403,
+                minutes_ago,
+                ..Visit::default()
+            },
+        )
+        .await;
+    }
+
+    let uri = format!("/servers/{}/event-checks", server.id);
+    let event = json!({ "ip": "203.0.113.9", "path": "/.env", "verdict": "checked" });
+    app.post(uri.clone())
+        .json(event.clone())
+        .acting_as(&viewer)
+        .await
+        .assert_status(403);
+    app.post(format!("/servers/{}/event-checks", other.id))
+        .json(event.clone())
+        .acting_as(&operator)
+        .await
+        .assert_status(404);
+    for _ in 0..2 {
+        app.post(uri.clone())
+            .json(event.clone())
+            .acting_as(&operator)
+            .await
+            .assert_redirect();
+    }
+
+    RawRequestEvent::query().delete().await.unwrap();
+    let check = EventCheck::query().sole().await.unwrap();
+    assert_eq!((check.request_count, check.user_id), (2, Some(operator.id)));
+
+    app.delete(format!("/servers/{}/event-checks/{}", other.id, check.id))
+        .acting_as(&operator)
+        .await
+        .assert_status(404);
+    app.delete(format!("{uri}/{}", check.id))
+        .acting_as(&operator)
+        .await
+        .assert_redirect();
+    assert_eq!(EventCheck::query().count().await.unwrap(), 0);
+}
+
+#[laravel::test]
+async fn saved_views_belong_to_one_user_and_are_replaced_by_name(app: Application) {
+    let user = viewer().await;
+    let stranger = create!(User::factory() {}).await.unwrap();
+
+    for query in ["range=24h", "range=1h&filter[path]=/.git"] {
+        app.post("/event-views")
+            .json(json!({ "name": "Git", "query_string": query }))
+            .acting_as(&user)
+            .await
+            .assert_redirect();
+    }
+    let view = EventView::query().sole().await.unwrap();
+    assert_eq!(view.query_string, "range=1h&filter[path]=/.git");
+
+    let uri = format!("/event-views/{}", view.id);
+    app.delete(uri.clone()).acting_as(&stranger).await.assert_status(404);
+    app.delete(uri).acting_as(&user).await.assert_redirect();
+    assert_eq!(EventView::query().count().await.unwrap(), 0);
 }

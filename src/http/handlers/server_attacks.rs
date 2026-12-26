@@ -1,4 +1,5 @@
 use laravel::auth::Authenticated;
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
 use crate::actions::traffic::{RankBy, Ranking, TrafficRange, rank_attacks};
@@ -9,6 +10,12 @@ pub struct AttacksQuery {
     #[default]
     range: TrafficRange,
     by: RankBy,
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Page> {
+    user.authorize(ServerPolicy::view, &server).await?;
+
+    Ok(inertia::render("Servers/Attacks", props! { server }))
 }
 
 pub async fn show(

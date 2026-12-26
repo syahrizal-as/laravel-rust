@@ -176,6 +176,18 @@ Route: `GET /servers/{server}/traffic`, dibuka dari tombol "Traffic" di halaman 
 - Titik samar menandai semua negara dalam rentang. Cincin berdenyut hanya muncul untuk negara yang punya request baru sejak polling sebelumnya (12 detik).
 - Data peta berasal dari Natural Earth (domain publik) dan disimpan di `resources/js/data/`.
 
-## 9. Catatan untuk fase berikutnya
+## 9. Halaman Attacks dan Events (Fase D)
 
-- **Fase D:** arti "Manual check" di JagaServer masih perlu ditentukan.
+| Route | Isi |
+|---|---|
+| `GET /servers/{server}/attacks` | Kartu "Top" (IP, network, negara, situs, halaman, rule) dan live events |
+| `GET /servers/{server}/events` | Filter, grafik per jam, event tergabung, tampilan tersimpan, CSV, dan tab "Manual check" |
+| `POST` dan `DELETE /servers/{server}/event-checks` | Menandai event dan mengeluarkannya dari "Manual check" |
+| `POST` dan `DELETE /event-views` | Menyimpan dan menghapus tampilan filter |
+
+- "Manual check" berarti event (`ip+path+verdict`) yang ditandai orang untuk diperiksa. Daftarnya dipakai bersama per server. Menandai membutuhkan izin `alerts.acknowledge` dan akses ke server tersebut.
+- Event yang ditandai disalin ke `event_checks`, termasuk IP lengkapnya. Salinan ini tidak ikut terhapus setelah 48 jam, dan hilang saat "Selesai" ditekan.
+- Penandaan tidak dicatat di audit log, karena setiap catatan audit dikirim ke Telegram.
+- Tampilan tersimpan milik masing-masing pengguna dan berlaku di semua server.
+- `filter[domain]` dan `filter[asn]` ditambahkan supaya baris situs dan network di kartu "Top" bisa dibuka.
+- Tombol "High score" tidak dibuat, karena aturannya belum ditentukan.

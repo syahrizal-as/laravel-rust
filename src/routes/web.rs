@@ -3,7 +3,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     access, access_control, alert_acknowledgements, alert_bulk_resolutions, alert_resolutions, alerts, audit_logs,
-    auth, dashboard, health, ops, reports, security_scanner, server_attacks, server_endpoints, server_maintenance,
+    auth, dashboard, event_views, health, ops, reports, security_scanner, server_attacks, server_endpoints, server_event_checks, server_event_log, server_maintenance,
     server_probes, server_request_event_exports, server_request_events, server_traffic, servers, transfer_remotes,
     transfer_sources, transfers, welcome,
 };
@@ -39,6 +39,15 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/probe", server_probes::store);
         route.get("/servers/{server}/traffic", server_traffic::index);
+        route.get("/servers/{server}/attacks", server_attacks::index);
+        route.get("/servers/{server}/events", server_event_log::index);
+        route.post("/servers/{server}/event-checks", server_event_checks::store);
+        route.delete(
+            "/servers/{server}/event-checks/{event_check}",
+            server_event_checks::destroy,
+        );
+        route.post("/event-views", event_views::store);
+        route.delete("/event-views/{event_view}", event_views::destroy);
         route.get("/servers/{server}/ops", ops::index);
         route.post("/servers/{server}/ops/run", ops::run);
         route.get("/servers/{server}/transfers", transfers::index);

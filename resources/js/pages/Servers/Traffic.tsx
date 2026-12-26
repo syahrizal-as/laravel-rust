@@ -1,27 +1,16 @@
-import { Link } from '@inertiajs/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { formatRelative, type LiveRequest, LiveRequestList } from '../../components/traffic/LiveRequestList';
+import { PillTabs } from '../../components/PillTabs';
+import { CARD, countryName, type Range, RANGE_LABELS } from '../../components/traffic/events';
+import { formatFreshness, LiveRequestList } from '../../components/traffic/LiveRequestList';
+import { PauseButton } from '../../components/traffic/PauseButton';
+import { TrafficHeader } from '../../components/traffic/TrafficHeader';
 import { TrafficMapCard } from '../../components/traffic/TrafficMapCard';
 import { countryPoint, type TrafficMarker } from '../../components/traffic/world';
 import { useCountUp } from '../../hooks/useCountUp';
+import { useNow, useTraffic } from '../../hooks/useTraffic';
 import AppLayout from '../../layouts/AppLayout';
 import type { ServerItem } from '../../types';
 
-interface TrafficOverview {
-    requests_in_range: number;
-    since_opened: number;
-    sampled_requests: number;
-    last_received_at: string | null;
-    by_continent: { continent: string | null; count: number }[];
-    by_country: { country_code: string | null; count: number }[];
-    live: LiveRequest[];
-}
-
-const POLL_INTERVAL_MS = 12_000;
-const RANGES = ['1h', '6h', '24h', '48h'] as const;
-type Range = (typeof RANGES)[number];
-
-const RANGE_LABELS: Record<Range, string> = { '1h': '1 jam', '6h': '6 jam', '24h': '24 jam', '48h': '48 jam' };
 const CONTINENTS: Record<string, string> = {
     AS: 'Asia',
     EU: 'Eropa',
@@ -30,46 +19,6 @@ const CONTINENTS: Record<string, string> = {
     AF: 'Afrika',
     OC: 'Oseania',
 };
-const CARD = 'rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900';
-
-const countryNames = new Intl.DisplayNames(['id'], { type: 'region' });
-
-function PillTabs<T extends string>({
-    label,
-    options,
-    value,
-    onChange,
-}: {
-    label: string;
-    options: readonly { value: T; label: string }[];
-    value: T;
-    onChange: (value: T) => void;
-}) {
-    return (
-        <div
-            role="group"
-            aria-label={label}
-            className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-950"
-        >
-            {options.map((option) => (
-                <button
-                    key={option.value}
-                    type="button"
-                    aria-pressed={value === option.value}
-                    onClick={() => onChange(option.value)}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                        value === option.value
-                            ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-800 dark:text-sky-300'
-                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                    }`}
-                >
-                    {option.label}
-                </button>
-            ))}
-        </div>
-    );
-}
-
 function MetricCard({ label, value, hint }: { label: string; value: number; hint: string }) {
     const shown = useCountUp(value);
     return (
@@ -112,62 +61,23 @@ export default function ServerTraffic({ server }: { server: ServerItem }) {
     const [range, setRange] = useState<Range>('24h');
     const [view, setView] = useState<'all' | 'attacks'>('all');
     const [paused, setPaused] = useState(false);
-    const [data, setData] = useState<TrafficOverview | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    const { data, error } = useTraffic(server.id, range, view === 'attacks', paused);
     const [pulses, setPulses] = useState<Record<string, number>>({});
-    const [now, setNow] = useState(() => Date.now());
-    const openedAt = useRef(new Date().toISOString());
+    const now = useNow();
     const newestId = useRef(0);
 
     useEffect(() => {
-        const timer = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(timer);
-    }, []);
-
-    useEffect(() => {
-        if (paused) return;
-        const request = new AbortController();
-
-        const refresh = async () => {
-            const query = new URLSearchParams({
-                range,
-                opened_at: openedAt.current,
-                attacks_only: String(view === 'attacks'),
-            });
-            try {
-                const res = await fetch(`/api/servers/${server.id}/traffic?${query}`, {
-                    headers: { Accept: 'application/json' },
-                    signal: request.signal,
-                });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const next = (await res.json()) as TrafficOverview;
-
-                const arrived = next.live.filter((item) => item.id > newestId.current && item.country_code);
-                if (arrived.length > 0) {
-                    const pulsedAt = performance.now();
-                    setPulses((previous) => ({
-                        ...previous,
-                        ...Object.fromEntries(arrived.map((item) => [item.country_code, pulsedAt])),
-                    }));
-                }
-                newestId.current = Math.max(newestId.current, ...next.live.map((item) => item.id));
-                setData(next);
-                setError(null);
-            } catch (err) {
-                if (request.signal.aborted) return;
-                setError(err instanceof Error ? err.message : String(err));
-            }
-        };
-
-        void refresh();
-        const timer = window.setInterval(() => {
-            if (!document.hidden) void refresh();
-        }, POLL_INTERVAL_MS);
-        return () => {
-            request.abort();
-            window.clearInterval(timer);
-        };
-    }, [server.id, range, view, paused]);
+        if (!data) return;
+        const arrived = data.live.filter((item) => item.id > newestId.current && item.country_code);
+        if (arrived.length > 0) {
+            const pulsedAt = performance.now();
+            setPulses((previous) => ({
+                ...previous,
+                ...Object.fromEntries(arrived.map((item) => [item.country_code, pulsedAt])),
+            }));
+        }
+        newestId.current = Math.max(newestId.current, ...data.live.map((item) => item.id));
+    }, [data]);
 
     const markers = useMemo<TrafficMarker[]>(
         () =>
@@ -177,7 +87,7 @@ export default function ServerTraffic({ server }: { server: ServerItem }) {
                 return [
                     {
                         countryCode: code,
-                        name: countryNames.of(code) ?? code,
+                        name: countryName(code),
                         count,
                         pulsedAt: pulses[code] ?? null,
                         ...point,
@@ -196,29 +106,13 @@ export default function ServerTraffic({ server }: { server: ServerItem }) {
     return (
         <AppLayout title={`${server.label} — Traffic`}>
             <div className="space-y-6">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-3">
-                        <Link
-                            href={`/servers/${server.id}`}
-                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                        >
-                            ← {server.label}
-                        </Link>
-                        <span className="text-xs text-slate-500 dark:text-slate-400">
-                            {data?.last_received_at
-                                ? `Data terakhir ${formatRelative(data.last_received_at, now)}, dikirim server tiap 5 menit`
-                                : data
-                                  ? 'Belum ada data dari collector'
-                                  : 'Memuat data…'}
-                        </span>
-                    </div>
-                    <PillTabs
-                        label="Rentang waktu"
-                        options={RANGES.map((value) => ({ value, label: RANGE_LABELS[value] }))}
-                        value={range}
-                        onChange={setRange}
-                    />
-                </div>
+                <TrafficHeader
+                    server={server}
+                    current="traffic"
+                    note={formatFreshness(data, now)}
+                    range={range}
+                    onRangeChange={setRange}
+                />
 
                 {error && (
                     <div
@@ -284,21 +178,7 @@ export default function ServerTraffic({ server }: { server: ServerItem }) {
                                 value={view}
                                 onChange={setView}
                             />
-                            <button
-                                type="button"
-                                aria-pressed={paused}
-                                onClick={() => setPaused(!paused)}
-                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition ${
-                                    paused
-                                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                                }`}
-                            >
-                                <svg viewBox="0 0 12 12" className="h-3 w-3" fill="currentColor" aria-hidden>
-                                    {paused ? <path d="M2.5 1v10l8-5z" /> : <path d="M2 1h3v10H2zM7 1h3v10H7z" />}
-                                </svg>
-                                {paused ? 'Lanjutkan' : 'Jeda'}
-                            </button>
+                            <PauseButton paused={paused} onToggle={() => setPaused(!paused)} />
                         </div>
                     </div>
                     {data && data.live.length > 0 ? (

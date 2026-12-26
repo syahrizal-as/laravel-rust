@@ -1,14 +1,18 @@
 import { countryCodeToFlag } from '../IpGeoBadge';
+import { formatNetwork, type Verdict } from './events';
+import { VerdictBadge } from './VerdictBadge';
 
 export interface LiveRequest {
     id: number;
     domain: string;
     masked_ip: string;
     country_code: string | null;
+    asn_number: number | null;
+    asn_org: string | null;
     method: string;
     path: string;
     status: number;
-    verdict: 'logged' | 'checked' | 'blocked';
+    verdict: Verdict;
     occurred_at: string;
 }
 
@@ -40,9 +44,23 @@ export function formatRelative(iso: string, now: number): string {
     return `${Math.floor(seconds / 3600)} jam lalu`;
 }
 
-export function LiveRequestList({ requests, now }: { requests: LiveRequest[]; now: number }) {
+export function formatFreshness(data: { last_received_at: string | null } | null, now: number): string {
+    if (!data) return 'Memuat data…';
+    return data.last_received_at
+        ? `Data terakhir ${formatRelative(data.last_received_at, now)}, dikirim server tiap 5 menit`
+        : 'Belum ada data dari collector';
+}
+
+interface LiveRequestListProps {
+    requests: LiveRequest[];
+    now: number;
+    /** Adds the network of the visitor and the verdict to each row. */
+    detailed?: boolean;
+}
+
+export function LiveRequestList({ requests, now, detailed = false }: LiveRequestListProps) {
     return (
-        <ul className="space-y-2">
+        <ul className="grid grid-cols-1 gap-2">
             {requests.map((request) => {
                 const style = statusStyle(request.status);
                 return (
@@ -67,8 +85,25 @@ export function LiveRequestList({ requests, now }: { requests: LiveRequest[]; no
                             </div>
                             <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
                                 {request.domain} · <span className="font-mono">{request.masked_ip}</span>
+                                {detailed && (
+                                    <span className="xl:hidden">
+                                        {' '}
+                                        · {formatNetwork(request.asn_number, request.asn_org)}
+                                    </span>
+                                )}
                             </div>
                         </div>
+                        {detailed && (
+                            <>
+                                <span
+                                    className="hidden w-52 shrink-0 truncate text-[11px] text-slate-500 xl:block dark:text-slate-400"
+                                    title={formatNetwork(request.asn_number, request.asn_org)}
+                                >
+                                    {formatNetwork(request.asn_number, request.asn_org)}
+                                </span>
+                                <VerdictBadge verdict={request.verdict} />
+                            </>
+                        )}
                         <span
                             className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold ${style.badge}`}
                         >
