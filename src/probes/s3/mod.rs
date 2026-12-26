@@ -81,6 +81,7 @@ pub fn validate_region(region: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[expect(clippy::result_large_err, reason = "built once per probe, so boxing gains nothing")]
 pub fn parse_s3_config(raw: &Value) -> Result<S3Config, ProbeOutcome> {
     parse_s3_config_str(raw).map_err(|msg| classify::config_invalid_outcome(&msg))
 }
@@ -318,6 +319,10 @@ pub fn build_targets(hostname: &str, cfg: &S3Config, use_http: bool) -> S3Reques
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate part of the signed request"
+)]
 async fn send_signed_request(
     method: &str,
     url: &str,

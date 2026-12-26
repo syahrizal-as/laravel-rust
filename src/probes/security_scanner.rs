@@ -385,29 +385,29 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
 
             // Cookie flags check
             for (name, val) in headers.iter() {
-                if name.as_str().eq_ignore_ascii_case("set-cookie") {
-                    if let Ok(cookie_str) = val.to_str() {
-                        let lower = cookie_str.to_lowercase();
-                        let cookie_name = cookie_str.split('=').next().unwrap_or("cookie").trim();
-                        let csrf_cookie = is_csrf_cookie(cookie_name);
-                        if !lower.contains("secure") {
-                            findings.push(SecurityFinding {
-                                layer: "headers".to_owned(),
-                                severity: "high".to_owned(),
-                                title: format!("Cookie `{cookie_name}` missing Secure flag"),
-                                evidence: format!("Set-Cookie: {cookie_name}=... lacks `; Secure`"),
-                                remediation: "Set `SESSION_SECURE_COOKIE=true` and add `; Secure` to cookies."
+                if name.as_str().eq_ignore_ascii_case("set-cookie")
+                    && let Ok(cookie_str) = val.to_str()
+                {
+                    let lower = cookie_str.to_lowercase();
+                    let cookie_name = cookie_str.split('=').next().unwrap_or("cookie").trim();
+                    let csrf_cookie = is_csrf_cookie(cookie_name);
+                    if !lower.contains("secure") {
+                        findings.push(SecurityFinding {
+                            layer: "headers".to_owned(),
+                            severity: "high".to_owned(),
+                            title: format!("Cookie `{cookie_name}` missing Secure flag"),
+                            evidence: format!("Set-Cookie: {cookie_name}=... lacks `; Secure`"),
+                            remediation: "Set `SESSION_SECURE_COOKIE=true` and add `; Secure` to cookies.".to_owned(),
+                            steps: vec![
+                                "Buka konfigurasi session aplikasi (.env / config/session.php).".to_owned(),
+                                "Aktifkan `SESSION_SECURE_COOKIE=true` agar cookie hanya dikirim lewat HTTPS."
                                     .to_owned(),
-                                steps: vec![
-                                    "Buka konfigurasi session aplikasi (.env / config/session.php).".to_owned(),
-                                    "Aktifkan `SESSION_SECURE_COOKIE=true` agar cookie hanya dikirim lewat HTTPS."
-                                        .to_owned(),
-                                    "Clear config cache aplikasi dan uji login ulang.".to_owned(),
-                                ],
-                            });
-                        }
-                        if !csrf_cookie && !lower.contains("httponly") {
-                            findings.push(SecurityFinding {
+                                "Clear config cache aplikasi dan uji login ulang.".to_owned(),
+                            ],
+                        });
+                    }
+                    if !csrf_cookie && !lower.contains("httponly") {
+                        findings.push(SecurityFinding {
                                 layer: "headers".to_owned(),
                                 severity: "high".to_owned(),
                                 title: format!("Cookie `{cookie_name}` missing HttpOnly flag"),
@@ -418,21 +418,20 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
                                     "Catatan: jangan aktifkan HttpOnly pada cookie CSRF (`XSRF-TOKEN`) karena frontend membutuhkannya.".to_owned(),
                                 ],
                             });
-                        }
-                        if !lower.contains("samesite") {
-                            findings.push(SecurityFinding {
-                                layer: "headers".to_owned(),
-                                severity: "low".to_owned(),
-                                title: format!("Cookie `{cookie_name}` missing SameSite attribute"),
-                                evidence: format!("Set-Cookie: {cookie_name}=... lacks `SameSite=Lax|Strict`"),
-                                remediation: "Add `SameSite=Lax` to session cookies.".to_owned(),
-                                steps: vec![
-                                    "Atur `same_site` pada konfigurasi session/cookie menjadi `lax` atau `strict`."
-                                        .to_owned(),
-                                    "Restart/reload aplikasi dan periksa ulang header `Set-Cookie`.".to_owned(),
-                                ],
-                            });
-                        }
+                    }
+                    if !lower.contains("samesite") {
+                        findings.push(SecurityFinding {
+                            layer: "headers".to_owned(),
+                            severity: "low".to_owned(),
+                            title: format!("Cookie `{cookie_name}` missing SameSite attribute"),
+                            evidence: format!("Set-Cookie: {cookie_name}=... lacks `SameSite=Lax|Strict`"),
+                            remediation: "Add `SameSite=Lax` to session cookies.".to_owned(),
+                            steps: vec![
+                                "Atur `same_site` pada konfigurasi session/cookie menjadi `lax` atau `strict`."
+                                    .to_owned(),
+                                "Restart/reload aplikasi dan periksa ulang header `Set-Cookie`.".to_owned(),
+                            ],
+                        });
                     }
                 }
             }
@@ -608,22 +607,22 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
     }
 
     for handle in file_handles {
-        if let Ok((path, sev, markers, fix, url, Ok(resp))) = handle.await {
-            if resp.status().as_u16() == 200 || resp.status().as_u16() == 206 {
-                let ct = resp
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let snippet = resp.text().into_owned();
-                let lower = snippet.to_lowercase();
-                let is_html_fallback =
-                    ct.contains("text/html") && (lower.contains("<!doctype") || lower.contains("<html"));
-                let matched_marker = markers.iter().any(|m| lower.contains(m));
+        if let Ok((path, sev, markers, fix, url, Ok(resp))) = handle.await
+            && (resp.status().as_u16() == 200 || resp.status().as_u16() == 206)
+        {
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_lowercase();
+            let snippet = resp.text().into_owned();
+            let lower = snippet.to_lowercase();
+            let is_html_fallback = ct.contains("text/html") && (lower.contains("<!doctype") || lower.contains("<html"));
+            let matched_marker = markers.iter().any(|m| lower.contains(m));
 
-                if matched_marker && (!is_html_fallback || path == "/phpinfo.php") {
-                    findings.push(SecurityFinding {
+            if matched_marker && (!is_html_fallback || path == "/phpinfo.php") {
+                findings.push(SecurityFinding {
                         layer: "sensitive_files".to_owned(),
                         severity: sev.to_owned(),
                         title: format!("Exposed sensitive path `{path}`"),
@@ -635,7 +634,6 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
                             "Jika `.env` atau kredensial sempat terbuka, segera rotate seluruh password database dan APP_KEY.".to_owned(),
                         ],
                     });
-                }
             }
         }
     }
@@ -645,7 +643,7 @@ pub async fn scan_domain(domain: &str) -> SecurityScanReport {
     if !html_body.is_empty() {
         let lower_html = html_body.to_lowercase();
         for tag in ["<script", "<link", "<img"] {
-            let pattern = format!("{tag}");
+            let pattern = tag.to_string();
             for segment in lower_html.split(&pattern).skip(1) {
                 let end = segment.find('>').unwrap_or(segment.len().min(220));
                 let attrs = &segment[..end];

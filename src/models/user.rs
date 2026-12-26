@@ -154,11 +154,7 @@ impl User {
     /// or `Some(ids)` when restricted to specific server IDs.
     pub async fn filter_server_ids(&self) -> laravel::Result<Option<Vec<i64>>> {
         let ids = self.workspace_server_ids().await?;
-        if ids.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(ids))
-        }
+        if ids.is_empty() { Ok(None) } else { Ok(Some(ids)) }
     }
 
     pub async fn ensure_server_access(&self, server_id: i64) -> laravel::Result<()> {

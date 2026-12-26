@@ -84,15 +84,14 @@ pub fn detect_client_ip(request: &Request) -> DetectedClientIp {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(cf_raw) = cf_header {
-        if let Ok(cf_ip) = IpAddr::from_str(cf_raw) {
-            if is_cloudflare_ip(peer_ip) || cf_ip == peer_ip {
-                return DetectedClientIp {
-                    ip: cf_ip.to_string(),
-                    source: "cf".to_owned(),
-                };
-            }
-        }
+    if let Some(cf_raw) = cf_header
+        && let Ok(cf_ip) = IpAddr::from_str(cf_raw)
+        && (is_cloudflare_ip(peer_ip) || cf_ip == peer_ip)
+    {
+        return DetectedClientIp {
+            ip: cf_ip.to_string(),
+            source: "cf".to_owned(),
+        };
     }
 
     DetectedClientIp {
@@ -150,10 +149,10 @@ pub fn requires_approval(target_ip: &str, requester_ip: &str, port: i32, ttl: &s
 }
 
 pub async fn is_access_locked() -> bool {
-    match get_setting(ACCESS_LOCKED_SETTING_KEY).await.as_deref() {
-        Some("1") | Some("true") => true,
-        _ => false,
-    }
+    matches!(
+        get_setting(ACCESS_LOCKED_SETTING_KEY).await.as_deref(),
+        Some("1") | Some("true")
+    )
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

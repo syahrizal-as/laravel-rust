@@ -743,9 +743,7 @@ export default function AccessFirewallPanel({
                                 return (
                                     <button
                                         type="button"
-                                        onClick={() =>
-                                            setConfirm({ type: 'rules_delete_bulk', rules: selectedRules })
-                                        }
+                                        onClick={() => setConfirm({ type: 'rules_delete_bulk', rules: selectedRules })}
                                         className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500"
                                     >
                                         Hapus Terpilih ({selectedRules.length})

@@ -306,6 +306,7 @@ pub async fn resolve_ssh_target(server: &Server) -> (u16, String) {
     (DEFAULT_SSH_PORT, DEFAULT_SSH_USER.to_owned())
 }
 
+#[expect(clippy::result_large_err, reason = "built once per probe, so boxing gains nothing")]
 pub fn resolve_secret_key_path(secret_reference: Option<&str>) -> Result<String, ProbeOutcome> {
     let Some(reference) = secret_reference.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(collector_failure(
@@ -359,10 +360,11 @@ pub fn parse_collector_output(raw_stdout: &str, duration_ms: i32) -> ProbeOutcom
         }
     };
 
-    if let Some(ref mut auth) = snapshot.ssh_auth_summary {
-        if auth.failed_sources.is_empty() && !snapshot.failed_sources.is_empty() {
-            auth.failed_sources = snapshot.failed_sources.clone();
-        }
+    if let Some(ref mut auth) = snapshot.ssh_auth_summary
+        && auth.failed_sources.is_empty()
+        && !snapshot.failed_sources.is_empty()
+    {
+        auth.failed_sources = snapshot.failed_sources.clone();
     }
 
     if snapshot.db_processes.is_empty() && !snapshot.mysql_processlist.is_empty() {

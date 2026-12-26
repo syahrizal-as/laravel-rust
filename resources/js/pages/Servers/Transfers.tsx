@@ -123,12 +123,14 @@ export default function ServerTransfers({
     const [termCwd, setTermCwd] = useState('/var/www');
     const [termInput, setTermInput] = useState('');
     const [termRunning, setTermRunning] = useState(false);
-    const [termLines, setTermLines] = useState<Array<{ id: number; prompt?: string; text: string; isError?: boolean }>>([
-        {
-            id: 1,
-            text: `Safe Read-Only Terminal terhubung ke ${server.label} (${server.hostname}). Ketik "help" untuk daftar perintah (cd, ls, ll, pwd, du, df, stat, head, tail, clear).`,
-        },
-    ]);
+    const [termLines, setTermLines] = useState<Array<{ id: number; prompt?: string; text: string; isError?: boolean }>>(
+        [
+            {
+                id: 1,
+                text: `Safe Read-Only Terminal terhubung ke ${server.label} (${server.hostname}). Ketik "help" untuk daftar perintah (cd, ls, ll, pwd, du, df, stat, head, tail, clear).`,
+            },
+        ],
+    );
     const [termHistory, setTermHistory] = useState<string[]>([]);
     const [historyIdx, setHistoryIdx] = useState<number>(-1);
     const termEndRef = useRef<HTMLDivElement | null>(null);
@@ -171,7 +173,8 @@ export default function ServerTransfers({
             });
 
             if (!res.ok) {
-                const msg = res.status === 429 ? 'Terlalu banyak perintah, coba beberapa detik lagi.' : `HTTP ${res.status}`;
+                const msg =
+                    res.status === 429 ? 'Terlalu banyak perintah, coba beberapa detik lagi.' : `HTTP ${res.status}`;
                 setTermLines((prev) => [...prev, { id: Date.now() + 1, text: msg, isError: true }]);
                 return;
             }
@@ -179,10 +182,7 @@ export default function ServerTransfers({
             const data = (await res.json()) as { ok: boolean; cwd?: string; output?: string };
             if (data.cwd) setTermCwd(data.cwd);
             if (data.output) {
-                setTermLines((prev) => [
-                    ...prev,
-                    { id: Date.now() + 2, text: data.output ?? '', isError: !data.ok },
-                ]);
+                setTermLines((prev) => [...prev, { id: Date.now() + 2, text: data.output ?? '', isError: !data.ok }]);
             }
         } catch (err) {
             setTermLines((prev) => [
@@ -528,7 +528,9 @@ export default function ServerTransfers({
                             </h2>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 Cek isi folder di server via SSH sebelum transfer. Path aktif:{' '}
-                                <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">{termCwd}</span>
+                                <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">
+                                    {termCwd}
+                                </span>
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -570,9 +572,7 @@ export default function ServerTransfers({
                         <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
                             {termLines.map((line) => (
                                 <div key={line.id}>
-                                    {line.prompt && (
-                                        <div className="text-emerald-400 font-semibold">{line.prompt}</div>
-                                    )}
+                                    {line.prompt && <div className="text-emerald-400 font-semibold">{line.prompt}</div>}
                                     {line.text && (
                                         <pre
                                             className={`whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed ${
@@ -593,9 +593,7 @@ export default function ServerTransfers({
                             }}
                             className="mt-3 flex items-center gap-2 border-t border-slate-800 pt-2.5"
                         >
-                            <span className="shrink-0 text-emerald-400 font-semibold">
-                                {termCwd}$
-                            </span>
+                            <span className="shrink-0 text-emerald-400 font-semibold">{termCwd}$</span>
                             <input
                                 type="text"
                                 value={termInput}

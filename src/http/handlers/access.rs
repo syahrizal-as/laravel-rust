@@ -1528,9 +1528,15 @@ pub async fn bulk_destroy_rules(
         } else {
             String::new()
         };
-        session.flash("status", format!("{deleted_count} trusted rule berhasil dihapus.{suffix}"));
+        session.flash(
+            "status",
+            format!("{deleted_count} trusted rule berhasil dihapus.{suffix}"),
+        );
     } else if skipped_active > 0 {
-        session.flash("error", "Rule yang masih aktif tidak bisa dihapus massal, gunakan tombol Revoke.");
+        session.flash(
+            "error",
+            "Rule yang masih aktif tidak bisa dihapus massal, gunakan tombol Revoke.",
+        );
     } else {
         session.flash("error", "Tidak ada trusted rule yang dapat dihapus.");
     }
@@ -1592,16 +1598,14 @@ pub async fn delete_whitelist_rules_bulk(
         };
 
         // Sort descending by rule_number so higher indices are deleted first without shifting lower indices
-        server_items.sort_by(|a, b| b.rule_number.cmp(&a.rule_number));
+        server_items.sort_by_key(|item| std::cmp::Reverse(item.rule_number));
 
         for item in server_items {
             let Ok(normalized_ip) = validate_single_ip(&item.ip).map(|a| a.to_string()) else {
                 continue;
             };
-            let matched = match verify_whitelist_rule_match(&latest_rules, item.rule_number, item.port, &normalized_ip) {
-                Ok(m) => m,
-                Err(_) => false,
-            };
+            let matched = verify_whitelist_rule_match(&latest_rules, item.rule_number, item.port, &normalized_ip)
+                .unwrap_or_default();
             if !matched {
                 continue;
             }
@@ -1658,7 +1662,10 @@ pub async fn delete_whitelist_rules_bulk(
             total_deleted, user.email, detected.ip
         ));
         if errors.is_empty() {
-            session.flash("status", format!("{total_deleted} rule whitelist UFW berhasil dihapus."));
+            session.flash(
+                "status",
+                format!("{total_deleted} rule whitelist UFW berhasil dihapus."),
+            );
         } else {
             session.flash(
                 "status",

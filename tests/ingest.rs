@@ -157,7 +157,13 @@ async fn occurred_at_persisted_and_clamped(app: Application) {
     let server = setup_ingest_server(secret, json!(["events"])).await;
     let ts = current_unix_ts();
 
-    let two_hours_ago: laravel::time::Timestamp = (laravel::now() - SignedDuration::from_hours(2)).into();
+    // The database keeps microseconds.
+    let two_hours_ago = laravel::time::Timestamp::from_microsecond(
+        (laravel::now() - SignedDuration::from_hours(2))
+            .timestamp()
+            .as_microsecond(),
+    )
+    .unwrap();
     let valid_body = json!({
         "domain": "example.test",
         "kind": "login_success",
@@ -270,11 +276,11 @@ async fn ingest_enforces_token_scope_and_server_domain_ownership(app: Applicatio
 async fn seed_rule_policies_is_idempotent(_app: Application) {
     seed_check_definitions().await.unwrap();
     let count1 = RulePolicy::query().count().await.unwrap();
-    assert_eq!(count1, 20);
+    assert_eq!(count1, 29);
 
     seed_check_definitions().await.unwrap();
     let count2 = RulePolicy::query().count().await.unwrap();
-    assert_eq!(count2, 20);
+    assert_eq!(count2, count1);
 
     for code in [
         "APP_LOGIN_FAILED_BURST",
