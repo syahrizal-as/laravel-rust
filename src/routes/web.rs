@@ -3,8 +3,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     access, access_control, alert_acknowledgements, alert_bulk_resolutions, alert_resolutions, alerts, audit_logs,
-    auth, dashboard, health, ops, reports, security_scanner, server_endpoints, server_maintenance, server_probes,
-    servers, transfer_remotes, transfer_sources, transfers, welcome,
+    auth, dashboard, health, ops, reports, security_scanner, server_attacks, server_endpoints, server_maintenance,
+    server_probes, server_request_event_exports, server_request_events, server_traffic, servers, transfer_remotes,
+    transfer_sources, transfers, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -59,6 +60,14 @@ pub fn routes(route: &mut Router) {
         route.delete(
             "/servers/{server}/ingest-tokens/{ingest_token}",
             servers::revoke_ingest_token,
+        );
+
+        route.get("/api/servers/{server}/traffic", server_traffic::show);
+        route.get("/api/servers/{server}/attacks-summary", server_attacks::show);
+        route.get("/api/servers/{server}/events", server_request_events::index);
+        route.get(
+            "/api/servers/{server}/events/export",
+            server_request_event_exports::show,
         );
 
         route.get("/alerts", alerts::index);

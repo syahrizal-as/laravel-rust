@@ -3,6 +3,7 @@ pub mod ports;
 pub mod reporting;
 pub mod request_events;
 pub mod seed_rbac;
+pub mod traffic;
 
 pub use monitor::{dispatch_monitoring_run, seed_check_definitions};
 pub use ports::refresh_server_ports;

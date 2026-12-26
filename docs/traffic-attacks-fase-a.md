@@ -151,7 +151,23 @@ Semua rule tidak membedakan huruf besar dan kecil.
 - Serangan di query string, misalnya SQL injection `?id=1' OR 1=1`, tidak terdeteksi, karena query string sengaja dibuang demi privasi.
 - `harmful_content` berarti pola path mencurigakan, bukan bukti serangan berhasil.
 
-## 7. Catatan untuk fase berikutnya
+## 7. API (Fase B)
 
-- **Fase B:** route `/api/*` saat ini tidak memakai autentikasi sesi. Endpoint baru harus berada di balik `Authenticate` dan `ServerPolicy`, supaya IP pengunjung tidak terbuka untuk umum.
+Semua endpoint memakai sesi login dan `ServerPolicy::view`. Route-nya ada di `src/routes/web.rs`, bukan `api.rs`, karena grup `api` tidak membaca sesi. `range`: `1h`, `6h`, `24h` (default), `48h`.
+
+| Endpoint | Isi |
+|---|---|
+| `GET /api/servers/{id}/traffic?range=&opened_at=&attacks_only=` | `requests_in_range`, `since_opened`, `by_continent`, `by_country`, dan 50 request terbaru dengan IP tersamar |
+| `GET /api/servers/{id}/attacks-summary?range=&by=ip\|network\|country\|site\|page\|rule` | 20 teratas beserta jumlah dan persentase |
+| `GET /api/servers/{id}/events?range=&filter[path\|ip\|country\|verdict\|preset]=&group=&page=&per_page=` | Event per `ip+path+verdict`, total, dan histogram per jam |
+| `GET /api/servers/{id}/events/export?...` | CSV per request (tidak digabung) dengan filter yang sama, maksimal 50.000 baris |
+
+- `requests_in_range` dan `since_opened` dihitung dari `domain_log_summaries`, jadi tidak terpotong batas 200 baris. `sampled_requests` adalah jumlah baris mentah yang menjadi dasar angka per benua dan negara.
+- `since_opened` membutuhkan `opened_at` (waktu halaman dibuka, RFC 3339). Tanpa itu nilainya 0.
+- "Attack" berarti `verdict = checked` atau path yang cocok dengan `harmful_content`. Untuk `by=rule`, sisanya masuk `login_attempts` atau `refused_by_status`.
+- `filter[path]` mencari sebagian teks, sedangkan `filter[ip]` harus persis. Verdict atau preset yang tidak dikenal ditolak dengan 422, supaya filter yang salah ketik tidak menampilkan semua data.
+- Endpoint `events` dan CSV memuat IP lengkap untuk investigasi, dan bisa dibuka oleh siapa pun yang boleh melihat server tersebut.
+
+## 8. Catatan untuk fase berikutnya
+
 - **Fase D:** arti "Manual check" di JagaServer masih perlu ditentukan.
