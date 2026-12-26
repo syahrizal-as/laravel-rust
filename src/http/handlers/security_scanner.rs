@@ -167,7 +167,7 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
     let server_map: HashMap<i64, String> = servers.iter().map(|s| (s.id, s.label.clone())).collect();
 
     let mut alerts_raw = Alert::query()
-        .filter(Alert::last_seen_at.ge(cutoff.clone()))
+        .filter(Alert::last_seen_at.ge(cutoff))
         .order_by(Alert::last_seen_at.desc())
         .limit(150)
         .get()
@@ -177,7 +177,7 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
     }
 
     let mut domain_events_raw = DomainEvent::query()
-        .filter(DomainEvent::received_at.ge(cutoff.clone()))
+        .filter(DomainEvent::received_at.ge(cutoff))
         .order_by(DomainEvent::occurred_at.desc())
         .limit(300)
         .get()
@@ -187,7 +187,7 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
     }
 
     let mut access_events_raw = AccessEvent::query()
-        .filter(AccessEvent::created_at.ge(cutoff.clone()))
+        .filter(AccessEvent::created_at.ge(cutoff))
         .order_by(AccessEvent::created_at.desc())
         .limit(150)
         .get()
@@ -200,19 +200,17 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
     let mut ssh_failed_recent: i64 = 0;
     for srv in &servers {
         if let Some(probe) = ProbeResult::query()
-            .filter(ProbeResult::server_id.eq(srv.id) & ProbeResult::observed_at.ge(cutoff.clone()))
+            .filter(ProbeResult::server_id.eq(srv.id) & ProbeResult::observed_at.ge(cutoff))
             .order_by(ProbeResult::observed_at.desc())
             .first()
             .await?
-        {
-            if let Some(failed) = probe
+            && let Some(failed) = probe
                 .metrics
                 .get("ssh_auth_summary")
                 .and_then(|v| v.get("failed_recent"))
                 .and_then(|v| v.as_i64())
-            {
-                ssh_failed_recent += failed;
-            }
+        {
+            ssh_failed_recent += failed;
         }
     }
 
@@ -277,9 +275,9 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
             severity: a.severity.clone(),
             state: a.state.clone(),
             occurrence_count: a.occurrence_count,
-            first_seen_at: a.first_seen_at.clone(),
-            last_seen_at: a.last_seen_at.clone(),
-            resolved_at: a.resolved_at.clone(),
+            first_seen_at: a.first_seen_at,
+            last_seen_at: a.last_seen_at,
+            resolved_at: a.resolved_at,
         });
     }
 
@@ -338,7 +336,7 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
                 .or_else(|| ev.path.clone())
                 .unwrap_or_else(|| ev.kind.clone()),
             severity: sev.to_owned(),
-            occurred_at: ev.occurred_at.clone(),
+            occurred_at: ev.occurred_at,
         });
     }
 
@@ -375,7 +373,7 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
             user_ref: None,
             message: format!("{} {} ({})", ae.action, ae.ip, ae.result),
             severity: sev.to_owned(),
-            occurred_at: ae.created_at.clone(),
+            occurred_at: ae.created_at,
         });
     }
 
@@ -383,7 +381,7 @@ async fn build_threat_hunting_data(range: &str, workspace_ids: Option<&[i64]>) -
         *cat_counts.entry("SSH Brute Force").or_insert(0) += ssh_failed_recent;
     }
 
-    event_rows.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
+    event_rows.sort_by_key(|row| std::cmp::Reverse(row.occurred_at));
     event_rows.truncate(200);
 
     let palette = ["#0ea5e9", "#6366f1", "#f59e0b", "#10b981", "#f43f5e", "#8b5cf6"];

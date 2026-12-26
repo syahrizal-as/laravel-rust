@@ -20,7 +20,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.integer("duration_ms").nullable();
             table.timestamp("requested_at");
             table.timestamp("executed_at").nullable();
-            table.index(&["server_id", "executed_at"]);
+            table.index(["server_id", "executed_at"]);
         })
         .await
 }

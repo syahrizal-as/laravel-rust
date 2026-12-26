@@ -116,8 +116,8 @@ fn parse_and_clamp_occurred_at(raw: Option<&str>, now: laravel::time::Timestamp)
         tracing::warn!(occurred_at = %s, "invalid occurred_at format, falling back to now");
         return now;
     };
-    let min_allowed: laravel::time::Timestamp = (now.clone() - SignedDuration::from_hours(24)).into();
-    let max_allowed: laravel::time::Timestamp = (now.clone() + SignedDuration::from_secs(5 * 60)).into();
+    let min_allowed: laravel::time::Timestamp = now - SignedDuration::from_hours(24);
+    let max_allowed: laravel::time::Timestamp = now + SignedDuration::from_secs(5 * 60);
     if parsed < min_allowed || parsed > max_allowed {
         tracing::warn!(occurred_at = %s, "occurred_at out of [-24h, +5m] range, falling back to now");
         return now;
@@ -333,7 +333,7 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
     }
 
     let now: laravel::time::Timestamp = laravel::now().into();
-    let occurred_at = parse_and_clamp_occurred_at(payload.occurred_at.as_deref(), now.clone());
+    let occurred_at = parse_and_clamp_occurred_at(payload.occurred_at.as_deref(), now);
     let received_at = now;
 
     let user_ref = sanitize_user_ref(payload.user_ref.as_deref());
@@ -466,7 +466,7 @@ async fn emit_phase2_alert(
         title: title.to_owned(),
         reason_code: rule_code.to_owned(),
         evidence: evidence.clone(),
-        first_seen_at: now.clone(),
+        first_seen_at: now,
         last_seen_at: now,
         occurrence_count: 1,
         escalation_level: 1,

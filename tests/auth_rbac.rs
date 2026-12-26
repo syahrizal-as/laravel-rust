@@ -28,7 +28,7 @@ async fn owner_can_login_see_all_dynamic_menus_and_logout(app: Application) {
     owner.assign_role("owner").await.unwrap();
 
     app.post("/login")
-        .json(&json!({
+        .json(json!({
             "email": "owner@hermes.local",
             "password": "secret-password",
             "remember": false,
@@ -93,7 +93,7 @@ async fn viewer_receives_filtered_dynamic_menus_and_is_denied_write_access(app: 
 
     app.post("/access-control/role-permissions")
         .acting_as(&viewer)
-        .json(&json!({
+        .json(json!({
             "role_id": 1,
             "permission_id": 1,
             "enabled": false,
@@ -115,7 +115,7 @@ async fn service_and_disabled_accounts_cannot_sign_in(app: Application) {
     service_user.assign_role("service").await.unwrap();
 
     app.post("/login")
-        .json(&json!({
+        .json(json!({
             "email": "worker@hermes.local",
             "password": "secret-password",
         }))
@@ -130,7 +130,7 @@ async fn service_and_disabled_accounts_cannot_sign_in(app: Application) {
     .unwrap();
 
     app.post("/login")
-        .json(&json!({
+        .json(json!({
             "email": "disabled@hermes.local",
             "password": "secret-password",
         }))
@@ -164,7 +164,7 @@ async fn owner_can_toggle_role_permission_and_audit_log_is_recorded(app: Applica
 
     app.post("/access-control/role-permissions")
         .acting_as(&owner)
-        .json(&json!({
+        .json(json!({
             "role_id": viewer_role.id,
             "permission_id": audit_perm.id,
             "enabled": true,

@@ -98,7 +98,7 @@ impl ServerPolicy {
         Ok(user
             .filter_server_ids()
             .await?
-            .map_or(true, |ids| ids.contains(&server.id)))
+            .is_none_or(|ids| ids.contains(&server.id)))
     }
 
     pub async fn create(user: &User) -> laravel::Result<bool> {
@@ -112,7 +112,7 @@ impl ServerPolicy {
         Ok(user
             .filter_server_ids()
             .await?
-            .map_or(true, |ids| ids.contains(&server.id)))
+            .is_none_or(|ids| ids.contains(&server.id)))
     }
 
     pub async fn delete(user: &User, server: &Server) -> laravel::Result<bool> {
@@ -122,7 +122,7 @@ impl ServerPolicy {
         Ok(user
             .filter_server_ids()
             .await?
-            .map_or(true, |ids| ids.contains(&server.id)))
+            .is_none_or(|ids| ids.contains(&server.id)))
     }
 
     /// Setting an event aside for a manual check is triage, like acknowledging an alert.
@@ -137,7 +137,7 @@ impl ServerPolicy {
         Ok(user
             .filter_server_ids()
             .await?
-            .map_or(true, |ids| ids.contains(&server.id)))
+            .is_none_or(|ids| ids.contains(&server.id)))
     }
 }
 

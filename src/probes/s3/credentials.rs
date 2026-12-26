@@ -42,10 +42,12 @@ fn credential_error(reason_code: &str, message: &str) -> ProbeOutcome {
     }
 }
 
+#[expect(clippy::result_large_err, reason = "built once per probe, so boxing gains nothing")]
 pub fn load(secret_reference: Option<&str>) -> Result<S3Credentials, ProbeOutcome> {
     load_with_roots(secret_reference, ALLOWED_SECRET_ROOTS)
 }
 
+#[expect(clippy::result_large_err, reason = "built once per probe, so boxing gains nothing")]
 pub(crate) fn load_with_roots(
     secret_reference: Option<&str>,
     allowed_roots: &[&str],

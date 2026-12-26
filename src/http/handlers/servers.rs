@@ -251,9 +251,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, server: Server) -> l
     }
 
     let mut domain_summaries: Vec<DomainCardSummary> = by_domain
-        .into_iter()
-        .filter_map(|(_domain, mut rows)| {
-            rows.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+        .into_values()
+        .filter_map(|mut rows| {
+            rows.sort_by_key(|row| std::cmp::Reverse(row.collected_at));
             let latest = rows.first()?.clone();
             let sparkline_24h: Vec<i32> = rows.iter().take(24).rev().map(|r| r.requests).collect();
             Some(DomainCardSummary {

@@ -29,7 +29,7 @@ pub async fn index(
     let mut query = AuditLog::query().order_by(AuditLog::created_at.desc());
 
     if let Some(action) = filters.action.as_deref().filter(|s| !s.trim().is_empty()) {
-        query = query.filter(AuditLog::action.like(&format!("%{}%", action.trim())));
+        query = query.filter(AuditLog::action.like(format!("%{}%", action.trim())));
     }
 
     if let Some(target_type) = filters.target_type.as_deref().filter(|s| !s.trim().is_empty()) {

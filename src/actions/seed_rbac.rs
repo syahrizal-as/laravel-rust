@@ -79,7 +79,17 @@ const ROLE_PERMISSIONS: &[(&str, &[&str])] = &[
     ("service", &[]),
 ];
 
-const MENUS: &[(&str, &str, &str, &str, Option<&str>, i32)] = &[
+/// Title, route name, href, icon, required permission, and sort order.
+type MenuSeed = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    i32,
+);
+
+const MENUS: &[MenuSeed] = &[
     (
         "Dashboard",
         "dashboard.index",
