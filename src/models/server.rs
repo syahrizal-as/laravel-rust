@@ -95,7 +95,10 @@ impl ServerPolicy {
         if !user.has_permission("servers.view").await? {
             return Ok(false);
         }
-        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
+        Ok(user
+            .filter_server_ids()
+            .await?
+            .map_or(true, |ids| ids.contains(&server.id)))
     }
 
     pub async fn create(user: &User) -> laravel::Result<bool> {
@@ -106,14 +109,20 @@ impl ServerPolicy {
         if !user.has_permission("servers.manage").await? {
             return Ok(false);
         }
-        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
+        Ok(user
+            .filter_server_ids()
+            .await?
+            .map_or(true, |ids| ids.contains(&server.id)))
     }
 
     pub async fn delete(user: &User, server: &Server) -> laravel::Result<bool> {
         if !user.has_permission("servers.manage").await? {
             return Ok(false);
         }
-        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
+        Ok(user
+            .filter_server_ids()
+            .await?
+            .map_or(true, |ids| ids.contains(&server.id)))
     }
 
     /// Setting an event aside for a manual check is triage, like acknowledging an alert.
@@ -125,7 +134,10 @@ impl ServerPolicy {
         if !user.has_permission("maintenance.manage").await? {
             return Ok(false);
         }
-        Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
+        Ok(user
+            .filter_server_ids()
+            .await?
+            .map_or(true, |ids| ids.contains(&server.id)))
     }
 }
 

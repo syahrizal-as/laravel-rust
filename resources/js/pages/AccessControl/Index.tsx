@@ -624,7 +624,10 @@ export default function AccessControlIndex({
                                                             onChange={() =>
                                                                 createForm.setData(
                                                                     'server_ids',
-                                                                    toggleServerSelection(createForm.data.server_ids, srv.id),
+                                                                    toggleServerSelection(
+                                                                        createForm.data.server_ids,
+                                                                        srv.id,
+                                                                    ),
                                                                 )
                                                             }
                                                             className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
@@ -773,7 +776,10 @@ export default function AccessControlIndex({
                                                             onChange={() =>
                                                                 editForm.setData(
                                                                     'server_ids',
-                                                                    toggleServerSelection(editForm.data.server_ids, srv.id),
+                                                                    toggleServerSelection(
+                                                                        editForm.data.server_ids,
+                                                                        srv.id,
+                                                                    ),
                                                                 )
                                                             }
                                                             className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
@@ -829,7 +835,8 @@ export default function AccessControlIndex({
                                                         </div>
                                                     </td>
                                                     <td className="py-2.5 pr-4">
-                                                        {!u.workspace_server_ids || u.workspace_server_ids.length === 0 ? (
+                                                        {!u.workspace_server_ids ||
+                                                        u.workspace_server_ids.length === 0 ? (
                                                             <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                                                                 Semua Server
                                                             </span>

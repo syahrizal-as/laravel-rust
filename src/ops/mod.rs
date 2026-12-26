@@ -247,11 +247,7 @@ pub async fn run_readonly_shell(server: &Server, remote_cmd: &str) -> Result<Str
         return Ok(stdout);
     }
     let combined = if !stderr.is_empty() { &stderr } else { &stdout };
-    Err(format!(
-        "Exit {:?}: {}",
-        code,
-        sanitize_probe_text(combined, 1024, 15)
-    ))
+    Err(format!("Exit {:?}: {}", code, sanitize_probe_text(combined, 1024, 15)))
 }
 
 async fn run_gateway_command(
