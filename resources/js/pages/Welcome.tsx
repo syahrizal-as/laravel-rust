@@ -1,5 +1,6 @@
 import { Head, Link, usePage } from '@inertiajs/react';
 import { AreaTrendChart, GaugeRing } from '../components/TelemetryCharts';
+import { LogoMark } from '../components/Logo';
 import { useTheme } from '../hooks/useTheme';
 import type { SharedProps } from '../types';
 
@@ -85,9 +86,7 @@ export default function Welcome({ laravelVersion }: Props) {
             <header className="sticky top-0 z-20 border-b border-[#ededed] bg-white/90 backdrop-blur dark:border-[#2e2e2e] dark:bg-[#171717]/90">
                 <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
                     <div className="flex items-center gap-3">
-                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-sky-500 font-mono text-xs font-bold text-white">
-                            JS
-                        </span>
+                        <LogoMark />
                         <div>
                             <div className="text-sm font-medium tracking-tight text-[#171717] dark:text-white">
                                 JagaServer

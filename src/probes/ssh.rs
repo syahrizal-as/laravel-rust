@@ -177,6 +177,9 @@ pub struct WebDomainSnapshot {
     pub top_errors: Vec<DomainTopError>,
     #[serde(default)]
     pub parse_errors: i32,
+    // Untyped so that one malformed request cannot reject the whole snapshot...
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_requests: Vec<serde_json::Value>,
 }
 
 fn default_window_seconds() -> i32 {

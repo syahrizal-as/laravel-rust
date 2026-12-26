@@ -478,6 +478,22 @@ export default function ServerShow({
                     ))}
                     {!isS3Server && (
                         <Link
+                            href={`/servers/${server.id}/traffic`}
+                            className="rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                            Traffic →
+                        </Link>
+                    )}
+                    {!isS3Server && (
+                        <Link
+                            href={`/servers/${server.id}/attacks`}
+                            className="rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                            Attacks →
+                        </Link>
+                    )}
+                    {!isS3Server && (
+                        <Link
                             href={`/servers/${server.id}/ops`}
                             className="rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                         >

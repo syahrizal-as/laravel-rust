@@ -3,6 +3,7 @@ use laravel::model::create;
 use laravel::queue::{Queueable, job};
 use laravel::time::Timestamp;
 
+use crate::actions::{record_recent_requests, take_recent_requests};
 use crate::alerts;
 use crate::models::{CheckDefinition, Endpoint, ProbeResult, Server, ServerCheck};
 use crate::probes::{self, ProbeOutcome};
@@ -50,7 +51,8 @@ impl RunProbeJob {
         };
 
         let timeout_secs = server_check.timeout_seconds.max(1) as u64;
-        let outcome = execute_probe(&server, &server_check, &definition, timeout_secs).await;
+        let mut outcome = execute_probe(&server, &server_check, &definition, timeout_secs).await;
+        let recent_requests = take_recent_requests(&mut outcome.metrics);
 
         let probe_result = create!(ProbeResult {
             monitoring_run_id: self.monitoring_run_id,
@@ -95,6 +97,8 @@ impl RunProbeJob {
         )
         .update()
         .await?;
+
+        record_recent_requests(server.id, recent_requests).await?;
 
         Ok(())
     }

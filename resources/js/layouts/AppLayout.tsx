@@ -1,5 +1,7 @@
-import { Head, Link, router, usePage } from '@inertiajs/react';
+import { Head, Link, usePage } from '@inertiajs/react';
 import { type ReactNode, useEffect, useState } from 'react';
+import { LogoMark } from '../components/Logo';
+import { LogoutDialog, LogoutIcon } from '../components/LogoutDialog';
 import { useTheme } from '../hooks/useTheme';
 import type { NavMenuItem, SharedProps } from '../types';
 
@@ -89,18 +91,31 @@ function MenuIcon({ icon }: { icon: string }) {
     }
 }
 
-function MenuBadge({ icon, active }: { icon: string; active?: boolean }) {
+const MENU_COLORS: Record<string, string> = {
+    'layout-dashboard': 'bg-sky-100 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300',
+    server: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-400/15 dark:text-indigo-300',
+    'bell-ring': 'bg-amber-100 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300',
+    'file-bar-chart': 'bg-emerald-100 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
+    'shield-alert': 'bg-rose-100 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300',
+    'shield-check': 'bg-cyan-100 text-cyan-700 dark:bg-cyan-400/15 dark:text-cyan-300',
+    'key-round': 'bg-violet-100 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300',
+};
+
+function MenuBadge({ icon }: { icon: string }) {
     return (
         <span
-            className={`inline-flex h-6 w-6 items-center justify-center rounded ${
-                active
-                    ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300'
-                    : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${
+                MENU_COLORS[icon] ?? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
             }`}
         >
             <MenuIcon icon={icon} />
         </span>
     );
+}
+
+function initials(name: string): string {
+    const words = name.trim().split(/\s+/);
+    return [words[0], words.length > 1 ? words[words.length - 1] : ''].map((word) => word.charAt(0)).join('');
 }
 
 export default function AppLayout({ title, children }: AppLayoutProps) {
@@ -126,31 +141,27 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
         return () => window.clearTimeout(timer);
     }, [toast]);
 
-    const handleLogout = () => {
-        router.post('/logout');
-    };
+    const [confirmingLogout, setConfirmingLogout] = useState(false);
 
     return (
         <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
             <Head title={`${title} — ${name}`} />
 
             <div className="flex min-h-screen">
-                <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/70">
-                    <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
-                        <div>
-                            <div className="text-sm font-semibold tracking-wide text-slate-900 dark:text-white">
-                                JagaServer
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <aside className="sticky top-0 flex h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-gradient-to-b from-white to-sky-50 transition-colors dark:border-slate-800 dark:from-slate-900 dark:to-slate-950">
+                    <Link href="/dashboard" className="flex h-16 shrink-0 items-center gap-3 px-4">
+                        <LogoMark />
+                        <span>
+                            <span className="block text-base font-semibold tracking-tight text-slate-900 dark:text-white">
+                                Jaga<span className="text-sky-600 dark:text-sky-400">Server</span>
+                            </span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
                                 Read-Only Observability
-                            </div>
-                        </div>
-                        <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300">
-                            WIB
+                            </span>
                         </span>
-                    </div>
+                    </Link>
 
-                    <nav className="flex-1 space-y-1 p-3" aria-label="Main navigation">
+                    <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Main navigation">
                         {navigation.map((item: NavMenuItem) => {
                             const active =
                                 currentPath === item.href ||
@@ -160,13 +171,14 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                                 <Link
                                     key={item.id}
                                     href={item.href}
-                                    className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                                    aria-current={active ? 'page' : undefined}
+                                    className={`relative flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition ${
                                         active
-                                            ? 'bg-sky-500/15 text-sky-700 ring-1 ring-sky-500/30 dark:text-sky-300'
-                                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+                                            ? 'bg-sky-100/80 text-sky-800 before:absolute before:inset-y-2.5 before:left-0 before:w-1 before:rounded-r-full before:bg-sky-500 dark:bg-sky-400/10 dark:text-sky-200 dark:before:bg-sky-400'
+                                            : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
                                     }`}
                                 >
-                                    <MenuBadge icon={item.icon} active={active} />
+                                    <MenuBadge icon={item.icon} />
                                     <span>{item.title}</span>
                                 </Link>
                             );
@@ -174,33 +186,34 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                     </nav>
 
                     {auth && (
-                        <div className="border-t border-slate-200 p-4 dark:border-slate-800">
-                            <div className="mb-3">
+                        <div className="m-3 flex items-center gap-3 rounded-xl border border-slate-200 bg-white/70 p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                            <span
+                                aria-hidden
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sky-100 text-xs font-semibold text-sky-700 uppercase dark:bg-sky-400/15 dark:text-sky-300"
+                            >
+                                {initials(auth.user.name)}
+                            </span>
+                            <div className="min-w-0 flex-1">
                                 <div className="truncate text-sm font-medium text-slate-900 dark:text-white">
                                     {auth.user.name}
                                 </div>
-                                <div className="truncate text-xs text-slate-500 dark:text-slate-400">
+                                <div
+                                    className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                                    title={auth.user.email}
+                                >
                                     {auth.user.email}
                                 </div>
-                                <div className="mt-2 flex flex-wrap gap-1">
+                                <div className="mt-1 flex flex-wrap gap-1">
                                     {auth.roles.map((role) => (
                                         <span
                                             key={role}
-                                            className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-amber-700 dark:bg-slate-800 dark:text-amber-300"
+                                            className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-amber-800 uppercase dark:bg-amber-400/15 dark:text-amber-300"
                                         >
                                             {role}
                                         </span>
                                     ))}
                                 </div>
                             </div>
-
-                            <button
-                                type="button"
-                                onClick={handleLogout}
-                                className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
-                            >
-                                Sign out
-                            </button>
                         </div>
                     )}
                 </aside>
@@ -220,6 +233,16 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                             >
                                 {theme === 'dark' ? '☀ Light' : '☾ Dark'}
                             </button>
+                            {auth && (
+                                <button
+                                    type="button"
+                                    onClick={() => setConfirmingLogout(true)}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-rose-500/50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-rose-500/50 dark:hover:text-rose-300"
+                                >
+                                    <LogoutIcon className="h-3.5 w-3.5" />
+                                    Logout
+                                </button>
+                            )}
                         </div>
                     </header>
 
@@ -236,6 +259,8 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                     </div>
                 </main>
             </div>
+
+            {confirmingLogout && <LogoutDialog onClose={() => setConfirmingLogout(false)} />}
 
             {toast && (
                 <div

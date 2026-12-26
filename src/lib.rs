@@ -6,6 +6,7 @@ pub mod config;
 mod console;
 pub mod events;
 pub mod geoip;
+pub mod geolite;
 pub mod http;
 pub mod jobs;
 pub mod listeners;

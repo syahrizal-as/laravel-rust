@@ -13,6 +13,7 @@ name = "app"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 hex = "0.4"
 laravel-rust = { version = "0.1", features = ["database-postgres", "redis", "sqs"] }
+maxminddb = "0.34"
 mimalloc = "0.1"
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }

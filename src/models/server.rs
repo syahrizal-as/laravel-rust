@@ -116,6 +116,11 @@ impl ServerPolicy {
         Ok(user.filter_server_ids().await?.map_or(true, |ids| ids.contains(&server.id)))
     }
 
+    /// Setting an event aside for a manual check is triage, like acknowledging an alert.
+    pub async fn check_events(user: &User, server: &Server) -> laravel::Result<bool> {
+        Ok(user.has_permission("alerts.acknowledge").await? && Self::view(user, server).await?)
+    }
+
     pub async fn manage_maintenance(user: &User, server: &Server) -> laravel::Result<bool> {
         if !user.has_permission("maintenance.manage").await? {
             return Ok(false);

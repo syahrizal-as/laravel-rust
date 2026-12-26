@@ -22,7 +22,7 @@ Tiga fase:
 | 2 | Event login/exception dari aplikasi Laravel (ingest bertanda tangan) | Ya (kecil) | Akurat per user | 2–3 hari |
 | 3 | Log shipping penuh (Vector → Loki) + Grafana untuk forensik/raw search | Tidak | — (raw) | 3–5 hari |
 
-Prinsip: **jangan simpan raw log di PostgreSQL JagaServer**. Fase 1–2 menyimpan ringkasan/event terstruktur; raw log tetap di server dan hanya dikirim ke Loki pada Fase 3.
+Prinsip: **jangan simpan raw log di PostgreSQL JagaServer** (pengecualian terbatas 48 jam: `raw_request_events`, lihat [Traffic & Attacks Fase A](traffic-attacks-fase-a.md)). Fase 1–2 menyimpan ringkasan/event terstruktur; raw log tetap di server dan hanya dikirim ke Loki pada Fase 3.
 
 ---
 
