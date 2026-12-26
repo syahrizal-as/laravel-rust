@@ -3,9 +3,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     access, access_control, alert_acknowledgements, alert_bulk_resolutions, alert_resolutions, alerts, audit_logs,
-    auth, dashboard, event_views, health, ops, reports, security_scanner, server_attacks, server_endpoints, server_event_checks, server_event_log, server_maintenance,
-    server_probes, server_request_event_exports, server_request_events, server_traffic, servers, transfer_remotes,
-    transfer_sources, transfers, welcome,
+    auth, dashboard, event_views, health, ops, reports, security_scanner, server_attacks, server_endpoints,
+    server_event_checks, server_event_log, server_maintenance, server_probes, server_request_event_exports,
+    server_request_events, server_traffic, servers, transfer_remotes, transfer_sources, transfers, welcome,
 };
 
 pub fn routes(route: &mut Router) {
