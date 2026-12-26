@@ -92,20 +92,20 @@ function MenuIcon({ icon }: { icon: string }) {
 }
 
 const MENU_COLORS: Record<string, string> = {
-    'layout-dashboard': 'from-sky-400 to-blue-600',
-    server: 'from-indigo-400 to-violet-600',
-    'bell-ring': 'from-amber-400 to-orange-600',
-    'file-bar-chart': 'from-emerald-400 to-teal-600',
-    'shield-alert': 'from-rose-400 to-red-600',
-    'shield-check': 'from-cyan-400 to-sky-600',
-    'key-round': 'from-fuchsia-400 to-purple-600',
+    'layout-dashboard': 'bg-sky-100 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300',
+    server: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-400/15 dark:text-indigo-300',
+    'bell-ring': 'bg-amber-100 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300',
+    'file-bar-chart': 'bg-emerald-100 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
+    'shield-alert': 'bg-rose-100 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300',
+    'shield-check': 'bg-cyan-100 text-cyan-700 dark:bg-cyan-400/15 dark:text-cyan-300',
+    'key-round': 'bg-violet-100 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300',
 };
 
 function MenuBadge({ icon }: { icon: string }) {
     return (
         <span
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br text-white shadow-sm shadow-black/30 ${
-                MENU_COLORS[icon] ?? 'from-slate-400 to-slate-600'
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${
+                MENU_COLORS[icon] ?? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
             }`}
         >
             <MenuIcon icon={icon} />
@@ -148,27 +148,20 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
             <Head title={`${title} — ${name}`} />
 
             <div className="flex min-h-screen">
-                <aside className="sticky top-0 flex h-screen w-64 shrink-0 flex-col overflow-hidden bg-gradient-to-b from-slate-900 via-slate-900 to-indigo-950 text-slate-300 dark:border-r dark:border-slate-800">
-                    <div
-                        aria-hidden
-                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,rgb(148_163_184/0.16)_1px,transparent_1px)] mask-[linear-gradient(to_bottom,transparent_35%,black)] bg-size-[18px_18px]"
-                    />
-                    <div
-                        aria-hidden
-                        className="pointer-events-none absolute -top-24 -left-16 h-56 w-56 rounded-full bg-sky-500/25 blur-3xl"
-                    />
-
-                    <Link href="/dashboard" className="relative flex h-16 shrink-0 items-center gap-3 px-4">
+                <aside className="sticky top-0 flex h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-gradient-to-b from-white to-sky-50 transition-colors dark:border-slate-800 dark:from-slate-900 dark:to-slate-950">
+                    <Link href="/dashboard" className="flex h-16 shrink-0 items-center gap-3 px-4">
                         <LogoMark />
                         <span>
-                            <span className="block text-base font-semibold tracking-tight text-white">
-                                Jaga<span className="text-sky-400">Server</span>
+                            <span className="block text-base font-semibold tracking-tight text-slate-900 dark:text-white">
+                                Jaga<span className="text-sky-600 dark:text-sky-400">Server</span>
                             </span>
-                            <span className="block text-[11px] text-slate-400">Read-Only Observability</span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                                Read-Only Observability
+                            </span>
                         </span>
                     </Link>
 
-                    <nav className="relative flex-1 space-y-1 overflow-y-auto p-3" aria-label="Main navigation">
+                    <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Main navigation">
                         {navigation.map((item: NavMenuItem) => {
                             const active =
                                 currentPath === item.href ||
@@ -181,8 +174,8 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                                     aria-current={active ? 'page' : undefined}
                                     className={`relative flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition ${
                                         active
-                                            ? 'bg-white/10 text-white ring-1 ring-white/15 before:absolute before:inset-y-2.5 before:left-0 before:w-1 before:rounded-r-full before:bg-sky-400'
-                                            : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                                            ? 'bg-sky-100/80 text-sky-800 before:absolute before:inset-y-2.5 before:left-0 before:w-1 before:rounded-r-full before:bg-sky-500 dark:bg-sky-400/10 dark:text-sky-200 dark:before:bg-sky-400'
+                                            : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
                                     }`}
                                 >
                                     <MenuBadge icon={item.icon} />
@@ -193,23 +186,28 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                     </nav>
 
                     {auth && (
-                        <div className="relative m-3 flex items-center gap-3 rounded-xl bg-white/5 p-3 ring-1 ring-white/10">
+                        <div className="m-3 flex items-center gap-3 rounded-xl border border-slate-200 bg-white/70 p-3 dark:border-slate-800 dark:bg-slate-900/70">
                             <span
                                 aria-hidden
-                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-indigo-600 text-xs font-semibold text-white uppercase"
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sky-100 text-xs font-semibold text-sky-700 uppercase dark:bg-sky-400/15 dark:text-sky-300"
                             >
                                 {initials(auth.user.name)}
                             </span>
                             <div className="min-w-0 flex-1">
-                                <div className="truncate text-sm font-medium text-white">{auth.user.name}</div>
-                                <div className="truncate text-[11px] text-slate-400" title={auth.user.email}>
+                                <div className="truncate text-sm font-medium text-slate-900 dark:text-white">
+                                    {auth.user.name}
+                                </div>
+                                <div
+                                    className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                                    title={auth.user.email}
+                                >
                                     {auth.user.email}
                                 </div>
                                 <div className="mt-1 flex flex-wrap gap-1">
                                     {auth.roles.map((role) => (
                                         <span
                                             key={role}
-                                            className="rounded bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-amber-300 uppercase"
+                                            className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-amber-800 uppercase dark:bg-amber-400/15 dark:text-amber-300"
                                         >
                                             {role}
                                         </span>
