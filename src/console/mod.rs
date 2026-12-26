@@ -22,4 +22,5 @@ fn schedule(schedule: &mut Schedule) {
 
     schedule.command("logs:prune").hourly().without_overlapping();
     schedule.command("events:prune").hourly().without_overlapping();
+    schedule.command("requests:prune").hourly().without_overlapping();
 }

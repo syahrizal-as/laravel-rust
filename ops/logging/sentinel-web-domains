@@ -10,6 +10,9 @@ Outputs JSON array for `web_domains`.
 Incremental mode: byte offsets per log file are stored in
 /var/lib/sentinel-jaga/web-offsets.json so each run reports only lines
 written since the previous run. Rotation/truncation resets the offset.
+
+Each domain may carry `recent_requests`: the newest individual requests on this
+host, capped in rows and bytes because JagaServer rejects oversized snapshots.
 """
 import collections
 import datetime
@@ -30,8 +33,18 @@ WINDOW_SECONDS = 900
 MAX_DOMAINS = 50
 STATE_DIR = "/var/lib/sentinel-jaga"
 STATE_FILE = os.path.join(STATE_DIR, "web-offsets.json")
+MAX_RECENT_REQUESTS = 200
+MAX_RECENT_BYTES = 64 * 1024
+MAX_PATH_CHARS = 240
+MAX_USER_AGENT_CHARS = 200
 LOGIN_PATH_RE = re.compile(r"^/(?:login|admin/login|auth/login|signin)\b")
 NGINX_REQ_RE = re.compile(r'"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^?\s"]+)[^"]*"\s+(\d{3})\b')
+
+ACCESS_LINE_RE = re.compile(
+    r'^(\S+) .*?\[([^\]]+)\] "([A-Z]+)\s+([^?\s"]+)[^"]*"\s+(\d{3})\b(?: \S+ "[^"]*" "([^"]*)")?'
+)
+# Long random path segments are usually credentials (password reset, magic links).
+TOKEN_RE = re.compile(r"(?=[A-Za-z_]*\d)[A-Za-z0-9_]{24,}")
 
 
 def safe_real_file(base_dir: str, filename: str):
@@ -129,8 +142,54 @@ def incremental_lines(path: str, state: dict):
     return data.decode("utf-8", errors="replace").splitlines()
 
 
+def request_sample(ip, timestamp, method, path, status, user_agent):
+    segments = ["[redacted]" if TOKEN_RE.search(s) else s for s in path.split("/")]
+    return {
+        "ip": ip,
+        "path": "/".join(segments)[:MAX_PATH_CHARS],
+        "method": method,
+        "status": int(status),
+        "user_agent": (user_agent or "")[:MAX_USER_AGENT_CHARS] or None,
+        "ts": int(timestamp),
+    }
+
+
+def sample_from_line(line):
+    m = ACCESS_LINE_RE.match(line)
+    if not m:
+        return None
+    ip, time_local, method, path, status, user_agent = m.groups()
+    logged_at = datetime.datetime.strptime(time_local, "%d/%b/%Y:%H:%M:%S %z")
+    return request_sample(ip, logged_at.timestamp(), method, path, status, user_agent)
+
+
+def sample_from_caddy(rec):
+    req = rec["request"]
+    user_agent = (req.get("headers") or {}).get("User-Agent") or [None]
+    return request_sample(
+        req.get("client_ip") or req["remote_ip"],
+        rec["ts"],
+        req["method"],
+        req["uri"].split("?", 1)[0],
+        rec["status"],
+        user_agent[0],
+    )
+
+
+def attach_recent_requests(results, candidates):
+    """Keep the newest requests on this host, within the row and byte caps."""
+    newest = sorted(candidates, key=lambda c: c[1]["ts"], reverse=True)[:MAX_RECENT_REQUESTS]
+    used = 0
+    for entry, sample in newest:
+        used += len(json.dumps(sample)) + 2
+        if used > MAX_RECENT_BYTES:
+            break
+        entry.setdefault("recent_requests", []).append(sample)
+
+
 def summarize(state, use_state=True):
     results = []
+    candidates = []
     for source, base_dir in ALLOWLIST_DIRS.items():
         if not os.path.isdir(base_dir) or os.path.islink(base_dir):
             continue
@@ -170,6 +229,7 @@ def summarize(state, use_state=True):
             }
             login_stats = collections.defaultdict(lambda: {"total": 0, "ok": 0, "failed": 0})
             err_counts = collections.Counter()
+            recent = collections.deque(maxlen=MAX_RECENT_REQUESTS)
 
             def lines_for(kind):
                 path = files[kind]
@@ -187,6 +247,7 @@ def summarize(state, use_state=True):
                         path, status_str = m.group(1), m.group(2)
                         status = int(status_str)
                         entry["requests"] += 1
+                        recent.append(line)
                         if 200 <= status < 300:
                             entry["status_2xx"] += 1
                         elif 300 <= status < 400:
@@ -230,6 +291,7 @@ def summarize(state, use_state=True):
                         status = int(rec.get("status", 0) or 0)
                         if status:
                             entry["requests"] += 1
+                            recent.append(rec)
                             if 200 <= status < 300:
                                 entry["status_2xx"] += 1
                             elif 300 <= status < 400:
@@ -262,10 +324,20 @@ def summarize(state, use_state=True):
             entry["top_errors"] = [
                 {"message": msg, "count": cnt} for msg, cnt in err_counts.most_common(3)
             ]
+            # Without saved offsets the same lines would be reported on every run.
+            if use_state:
+                for item in recent:
+                    try:
+                        sample = sample_from_line(item) if isinstance(item, str) else sample_from_caddy(item)
+                    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                        continue
+                    if sample:
+                        candidates.append((entry, sample))
             results.append(entry)
             if len(results) >= MAX_DOMAINS:
                 break
 
+    attach_recent_requests(results, candidates)
     return results
 
 

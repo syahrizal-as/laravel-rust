@@ -1,18 +1,18 @@
-# Traffic & Attacks Monitor: Fase A (untuk direview)
+# Traffic & Attacks Monitor: Fase A
 
-**Checkpoint 1** · 2026-12-26 · status: **menunggu persetujuan**. Belum ada yang di-deploy, dan `ops/logging/sentinel-web-domains` belum diubah.
+2026-12-26 · status: **rancangan disetujui, kode dan test selesai di branch, belum di-deploy**.
 
 Scope terkunci ke versi pasif: tidak ada WAF, tidak ada badge "Blocked", dan tidak ada halaman Summary/funnel.
 
-## 1. Yang perlu diputuskan
+## 1. Keputusan
 
-| # | Keputusan | Usulan |
+| # | Topik | Yang disetujui |
 |---|---|---|
-| 1 | Data mentah per request disimpan di PostgreSQL. Ini mengubah prinsip di `jagaserver-logging-3-fase.md` bagian 1 ("jangan simpan raw log di PostgreSQL JagaServer"). | Setuju sebagai pengecualian terbatas: maksimal 200 baris/host/siklus, retensi 48 jam, tanpa query string |
-| 2 | Titik di globe butuh lat/long, sedangkan GeoLite2-Country dan ASN tidak memuatnya. | Pakai titik tengah negara. Alternatifnya GeoLite2-City (sekitar 50 MB) plus dua kolom koordinat |
-| 3 | Rule quick-filter di bagian 6. | Setujui atau koreksi daftarnya |
+| 1 | Data mentah per request disimpan di PostgreSQL. Ini mengubah prinsip di `jagaserver-logging-3-fase.md` bagian 1 ("jangan simpan raw log di PostgreSQL JagaServer"). | Pengecualian terbatas: maksimal 200 baris/host/siklus, retensi 48 jam, tanpa query string |
+| 2 | Titik di globe butuh lat/long, sedangkan GeoLite2-Country dan ASN tidak memuatnya. | Titik tengah negara, tanpa kolom koordinat |
+| 3 | Rule quick-filter di bagian 6. | Sesuai daftar di bagian 6, tanpa "High score" |
 
-## 2. Yang harus dicek di host sebelum implementasi
+## 2. Yang harus dicek di host sebelum deploy
 
 1. **IP asli pengunjung.** Untuk domain di belakang proxy Cloudflare, `$remote_addr` berisi IP Cloudflare kecuali web server dikonfigurasi. Tanpa ini, negara dan ASN salah untuk semua domain tersebut.
    - nginx: `set_real_ip_from` untuk rentang IP Cloudflare dan `real_ip_header CF-Connecting-IP`.
@@ -36,7 +36,7 @@ Ukuran pada kasus terburuk (5 host, 200 baris setiap 5 menit, 48 jam = 576.000 b
 | Ranking IP 24 jam | 58 ms |
 | Hapus 12.000 baris lama | 4 ms |
 
-**Retensi:** command `requests:prune` tiap jam, menghapus `received_at` yang lebih tua dari 48 jam. Dibuat bersama implementasi Fase A. `received_at` dipakai supaya jam host yang salah tidak membuat baris tersimpan selamanya.
+**Retensi:** command `requests:prune` tiap jam, menghapus `received_at` yang lebih tua dari 48 jam. `received_at` dipakai supaya jam host yang salah tidak membuat baris tersimpan selamanya.
 
 ## 4. Perubahan `sentinel-web-domains`
 
@@ -66,15 +66,15 @@ Setiap entri domain mendapat satu field opsional. Bentuk lama tidak berubah, jad
 - **Sumber:** baris access log yang memang sudah dibaca lewat `web-offsets.json`. Tidak ada file state baru dan tidak ada pembacaan file kedua.
 - **Batas:** 200 baris terbaru per host per siklus, untuk semua domain digabung.
 - **Batas byte:** total `recent_requests` maksimal 64 KB setelah menjadi JSON. Ini wajib, karena `parse_collector_output` menolak **seluruh** snapshot di atas 256 KB dan host akan tampak gagal dimonitor.
-- **Path:** query string dibuang, maksimal 255 karakter. Segmen 32 karakter atau lebih yang mirip token (misalnya link reset password) diganti `[redacted]`.
+- **Path:** query string dibuang, maksimal 240 karakter. Segmen yang memuat 24 karakter alfanumerik atau lebih secara berurutan dan mengandung angka (misalnya token reset password) diganti `[redacted]`. Slug artikel dengan tanda hubung tidak terkena.
 - **User agent:** maksimal 200 karakter.
 - **Waktu:** `$time_local` nginx/Apache atau `ts` Caddy, dikirim sebagai detik Unix.
 - **Baris rusak:** dilewati dan tidak menggagalkan ringkasan domain.
 - **Tanpa state:** kalau helper jatuh ke mode `tail_lines`, `recent_requests` tidak dikirim, supaya baris yang sama tidak masuk berulang.
 
-### 4.3 Hasil prototipe
+### 4.3 Hasil pengukuran prototipe
 
-Prototipe sekali pakai dijalankan terhadap log sintetis, tidak masuk ke repo.
+Diukur dengan prototipe terhadap log sintetis sebelum implementasi.
 
 | Skenario | Output lama | Output baru | Waktu lama | Waktu baru | Baris terkirim |
 |---|---|---|---|---|---|
@@ -86,8 +86,10 @@ Batas waktu helper adalah 5 detik. Menjalankan helper kedua kali tidak mengirim 
 
 ### 4.4 Sisi aplikasi
 
+Kode: `src/actions/request_events.rs`, dipanggil dari `RunProbeJob`.
+
 - Validasi ulang di Rust: IP harus valid, method masuk allowlist, status 100–599, dan `ts` antara 24 jam lalu sampai 5 menit ke depan. Teks lewat `sanitize_probe_text`. Data dari host tidak dipercaya begitu saja.
-- **Jangan simpan `recent_requests` di `probe_results.metrics`.** Kolom itu disimpan 30 hari, jadi IP pengunjung akan bertahan jauh melewati retensi 48 jam dan halaman server ikut membesar. Baris dipisahkan dari snapshot sebelum `ProbeResult` dibuat.
+- **`recent_requests` tidak disimpan di `probe_results.metrics`.** Kolom itu disimpan 30 hari, jadi IP pengunjung akan bertahan jauh melewati retensi 48 jam dan halaman server ikut membesar. Baris dipisahkan dari snapshot sebelum `ProbeResult` dibuat.
 - Simpan per batch dalam satu insert.
 - `verdict`: status 403 dan 429 menjadi `checked`, selain itu `logged`. Status saja tidak membedakan penolakan oleh aplikasi dan oleh rule `deny` nginx, jadi keduanya terhitung `checked`.
 
@@ -98,20 +100,20 @@ Batas waktu helper adalah 5 detik. Menjalankan helper kedua kali tidak mengirim 
 
 ### 4.6 Rollout
 
-1. Unit test helper dengan fixture nginx, Apache, dan Caddy, lalu code review.
+1. Jalankan `python3 -I ops/logging/tests/test_web_domains.py`, lalu code review.
 2. Deploy aplikasi dulu, baru helper.
 3. Satu host percobaan selama 24 jam: pantau durasi probe, ukuran snapshot, dan `parse_errors`.
 4. SHA yang sama ke semua host. Rollback cukup mengembalikan file helper lama, karena format `web-offsets.json` tidak berubah.
 
 ## 5. GeoIP
 
-**Library:** crate [`maxminddb`](https://docs.rs/crate/maxminddb/0.30.0) (lisensi ISC, versi 0.34.1 di crates.io saat ini). Crate ini terkompilasi dengan Rust 1.100 dan membaca file MMDB langsung, tanpa API eksternal.
+**Library:** crate [`maxminddb`](https://docs.rs/crate/maxminddb/0.30.0) (lisensi ISC, versi 0.34.1), dipakai di `src/geolite.rs`. Crate ini membaca file MMDB langsung, tanpa API eksternal.
 
 | Database | Ukuran | Dipakai |
 |---|---|---|
 | GeoLite2-Country | sekitar 9 MB | Ya |
 | GeoLite2-ASN | sekitar 12 MB | Ya |
-| GeoLite2-City | sekitar 50 MB | Hanya kalau keputusan 2 memilih koordinat kota |
+| GeoLite2-City | sekitar 50 MB | Tidak |
 
 - Angka Country dan ASN berasal dari kemasan ulang di npm (Juni 2026), jadi file resmi MaxMind bisa sedikit berbeda.
 - Memuat Country dan ASN memakai sekitar 21 MB RAM. Lookup 200 IP ke kedua database selesai di bawah 1 ms.
@@ -120,11 +122,21 @@ Batas waktu helper adalah 5 detik. Menjalankan helper kedua kali tidak mengirim 
 
 **Jangan di-bundle ke git atau binary.** [EULA GeoLite](https://www.maxmind.com/en/geolite/eula) membatasi penyebaran ulang, mewajibkan versi lama dihapus dalam 30 hari setelah rilis baru, dan mewajibkan atribusi MaxMind di produk. File diletakkan di server JagaServer dan diperbarui dengan [`geoipupdate`](https://dev.maxmind.com/geoip/updating-databases) dua kali seminggu. Aplikasi memuat ulang file saat berubah, dan tetap menyimpan event tanpa negara kalau file belum ada.
 
-Perlu dari pemilik: akun MaxMind gratis dan license key, disimpan di `/etc/GeoIP.conf` di server, bukan di git.
+Pemasangan di server JagaServer, setelah punya akun MaxMind gratis dan license key:
+
+```ini
+# /etc/GeoIP.conf (root:root 0600, jangan masuk git)
+AccountID <ACCOUNT_ID>
+LicenseKey <LICENSE_KEY>
+EditionIDs GeoLite2-Country GeoLite2-ASN
+DatabaseDirectory /usr/share/GeoIP
+```
+
+Folder lain bisa dipakai lewat `GEOLITE_PATH` di `.env` aplikasi.
 
 `src/geoip.rs` yang ada memanggil `ip-api.com` lewat HTTP. Modul itu **tidak** dipakai untuk fitur ini, sesuai larangan API eksternal per request.
 
-## 6. Usulan rule quick-filter
+## 6. Rule quick-filter (dipakai di Fase B)
 
 Semua rule tidak membedakan huruf besar dan kecil.
 

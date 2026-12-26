@@ -2,6 +2,8 @@ use laravel::console::{Console, command};
 use laravel::db;
 use laravel::time::SignedDuration;
 
+use crate::actions::prune_request_events;
+
 /// Prune domain_log_summaries older than 30 days (Phase 1 retention policy).
 #[command("logs:prune")]
 async fn logs_prune_command(console: &mut Console) -> laravel::Result<()> {
@@ -29,5 +31,14 @@ async fn events_prune_command(console: &mut Console) -> laravel::Result<()> {
         .await?;
 
     console.info("Pruned domain_events (30d login_success, 90d login_failed/exception).");
+    Ok(())
+}
+
+/// Prune raw_request_events older than 48 hours, because they hold visitor IPs.
+#[command("requests:prune")]
+async fn requests_prune_command(console: &mut Console) -> laravel::Result<()> {
+    let deleted = prune_request_events(48).await?;
+
+    console.info(format!("Pruned {deleted} raw request event(s) older than 48 hours."));
     Ok(())
 }
