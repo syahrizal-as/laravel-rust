@@ -218,7 +218,7 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
                     )}
                 </aside>
 
-                <main className="flex-1">
+                <main className="min-w-0 flex-1">
                     <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white/80 px-8 backdrop-blur dark:border-slate-800 dark:bg-slate-950/80">
                         <h1 className="text-lg font-semibold text-slate-900 dark:text-white">{title}</h1>
                         <div className="flex items-center gap-4">

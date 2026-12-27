@@ -15,7 +15,16 @@ import {
     Vector3,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { DARK_PALETTE, LIGHT_PALETTE, type MapPalette, markerScale, PULSE_MS, type TrafficMarker } from './world';
+import {
+    DARK_PALETTE,
+    LIGHT_PALETTE,
+    MAP_SUBJECTS,
+    type MapPalette,
+    type MapSubject,
+    markerScale,
+    PULSE_MS,
+    type TrafficMarker,
+} from './world';
 import { OUTLINES } from './outlines';
 
 export interface GlobeCommand {
@@ -23,9 +32,17 @@ export interface GlobeCommand {
     kind: 'zoom-in' | 'zoom-out' | 'reset';
 }
 
+export interface GlobePoint {
+    lat: number;
+    lon: number;
+}
+
 interface WorldGlobeProps {
     markers: TrafficMarker[];
+    subject: MapSubject;
     dark: boolean;
+    /** Where the globe faces at first and after a reset. */
+    focus?: GlobePoint;
     rotating: boolean;
     command: GlobeCommand | null;
     onHover: (marker: TrafficMarker | null) => void;
@@ -36,7 +53,8 @@ const TEXTURE_HEIGHT = 2048;
 const MIN_DISTANCE = 1.7;
 const MAX_DISTANCE = 4.5;
 const ROTATION_SPEED = 0.7;
-const HOME = positionOnSphere(8, 112, 3);
+const HOME_DISTANCE = 3;
+const INDONESIA: GlobePoint = { lat: 8, lon: 112 };
 
 function positionOnSphere(lat: number, lon: number, radius: number): Vector3 {
     const phi = ((90 - lat) * Math.PI) / 180;
@@ -180,7 +198,7 @@ function Marker({
     );
 }
 
-function CameraRig({ rotating, command }: Pick<WorldGlobeProps, 'rotating' | 'command'>) {
+function CameraRig({ rotating, command, home }: Pick<WorldGlobeProps, 'rotating' | 'command'> & { home: Vector3 }) {
     const { camera, gl } = useThree();
     const controls = useRef<OrbitControls | null>(null);
     const goal = useRef<{ distance: number; home: boolean } | null>(null);
@@ -215,7 +233,7 @@ function CameraRig({ rotating, command }: Pick<WorldGlobeProps, 'rotating' | 'co
     useEffect(() => {
         if (!command) return;
         const from = goal.current?.distance ?? camera.position.length();
-        const factor = { 'zoom-in': 0.78, 'zoom-out': 1.28, reset: HOME.length() / from }[command.kind];
+        const factor = { 'zoom-in': 0.78, 'zoom-out': 1.28, reset: HOME_DISTANCE / from }[command.kind];
         goal.current = {
             distance: Math.min(MAX_DISTANCE, Math.max(MIN_DISTANCE, from * factor)),
             home: command.kind === 'reset',
@@ -232,11 +250,11 @@ function CameraRig({ rotating, command }: Pick<WorldGlobeProps, 'rotating' | 'co
             current.radius += (goal.current.distance - current.radius) * ease;
             let remaining = Math.abs(goal.current.distance - current.radius);
             if (goal.current.home) {
-                const home = new Spherical().setFromVector3(HOME);
-                const turn = Math.atan2(Math.sin(home.theta - current.theta), Math.cos(home.theta - current.theta));
+                const target = new Spherical().setFromVector3(home);
+                const turn = Math.atan2(Math.sin(target.theta - current.theta), Math.cos(target.theta - current.theta));
                 current.theta += turn * ease;
-                current.phi += (home.phi - current.phi) * ease;
-                remaining += Math.abs(turn) + Math.abs(home.phi - current.phi);
+                current.phi += (target.phi - current.phi) * ease;
+                remaining += Math.abs(turn) + Math.abs(target.phi - current.phi);
             }
             camera.position.setFromSpherical(current);
             if (remaining < 0.004) goal.current = null;
@@ -250,8 +268,18 @@ function CameraRig({ rotating, command }: Pick<WorldGlobeProps, 'rotating' | 'co
     return null;
 }
 
-export default function WorldGlobe({ markers, dark, rotating, command, onHover }: WorldGlobeProps) {
+export default function WorldGlobe({
+    markers,
+    subject,
+    dark,
+    focus = INDONESIA,
+    rotating,
+    command,
+    onHover,
+}: WorldGlobeProps) {
     const palette = dark ? DARK_PALETTE : LIGHT_PALETTE;
+    const { color, label } = MAP_SUBJECTS[subject];
+    const home = useMemo(() => positionOnSphere(focus.lat, focus.lon, HOME_DISTANCE), [focus.lat, focus.lon]);
     const busiest = Math.max(1, ...markers.map((marker) => marker.count));
 
     return (
@@ -259,11 +287,11 @@ export default function WorldGlobe({ markers, dark, rotating, command, onHover }
             dpr={[1, 2]}
             flat
             gl={{ antialias: true, alpha: true }}
-            camera={{ position: HOME.toArray(), fov: 42, near: 0.1, far: 20 }}
-            aria-label="Globe asal request, bisa diputar dengan drag"
+            camera={{ position: home.toArray(), fov: 42, near: 0.1, far: 20 }}
+            aria-label={`Globe ${label}, bisa diputar dengan drag`}
             role="img"
         >
-            <CameraRig rotating={rotating} command={command} />
+            <CameraRig home={home} rotating={rotating} command={command} />
             <ambientLight intensity={dark ? 1.7 : 2.8} />
             <directionalLight position={[-3, 3, 4]} intensity={dark ? 1.8 : 0.8} />
             <Earth palette={palette} />
@@ -272,7 +300,7 @@ export default function WorldGlobe({ markers, dark, rotating, command, onHover }
                     key={marker.countryCode}
                     marker={marker}
                     busiest={busiest}
-                    color={palette.marker}
+                    color={palette[color]}
                     onHover={onHover}
                 />
             ))}
