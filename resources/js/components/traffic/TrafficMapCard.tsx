@@ -37,10 +37,16 @@ class GlobeBoundary extends Component<{ onFail: () => void; children: ReactNode 
     }
 }
 
-function MapLoading() {
+function MapLoading({ mode }: { mode: MapMode }) {
     return (
-        <div className="flex h-full items-center justify-center text-xs text-slate-500 dark:text-slate-400">
-            Memuat peta…
+        <div role="status" className="flex h-full items-center justify-center">
+            <div
+                className={`flex max-w-full animate-pulse items-center justify-center border border-sky-200 bg-sky-100/80 text-xs text-slate-600 motion-reduce:animate-none dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 ${
+                    mode === '3d' ? 'aspect-square h-[92%] rounded-full' : 'h-4/5 w-full rounded-xl'
+                }`}
+            >
+                {mode === '3d' ? 'Memuat globe 3D…' : 'Memuat peta…'}
+            </div>
         </div>
     );
 }
@@ -86,7 +92,7 @@ export function TrafficMapCard({ markers }: { markers: TrafficMarker[] }) {
                     />
                     <div className="absolute inset-0 cursor-grab active:cursor-grabbing">
                         <GlobeBoundary onFail={onGlobeFail}>
-                            <Suspense fallback={<MapLoading />}>
+                            <Suspense fallback={<MapLoading mode="3d" />}>
                                 <WorldGlobe
                                     markers={markers}
                                     dark={dark}
@@ -101,7 +107,7 @@ export function TrafficMapCard({ markers }: { markers: TrafficMarker[] }) {
             )}
             {mode === '2d' && (
                 <div className="absolute inset-0 px-4 pt-14 pb-4">
-                    <Suspense fallback={<MapLoading />}>
+                    <Suspense fallback={<MapLoading mode="2d" />}>
                         <WorldMap markers={markers} dark={dark} onHover={onHover} />
                     </Suspense>
                 </div>
