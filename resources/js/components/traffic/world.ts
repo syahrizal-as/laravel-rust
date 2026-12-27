@@ -18,7 +18,16 @@ export interface MapPalette {
     grid: string;
     glow: string;
     marker: string;
+    attack: string;
 }
+
+/** What the markers count: the color, the unit and the accessible name follow from it. */
+export type MapSubject = 'traffic' | 'attack';
+
+export const MAP_SUBJECTS: Record<MapSubject, { color: 'marker' | 'attack'; unit: string; label: string }> = {
+    traffic: { color: 'marker', unit: 'request', label: 'asal request' },
+    attack: { color: 'attack', unit: 'percobaan login', label: 'asal serangan SSH' },
+};
 
 export const PULSE_MS = 9000;
 
@@ -29,6 +38,7 @@ export const LIGHT_PALETTE: MapPalette = {
     grid: '#bddcf0',
     glow: '#7cc4f0',
     marker: '#0284c7',
+    attack: '#e11d48',
 };
 
 export const DARK_PALETTE: MapPalette = {
@@ -38,6 +48,7 @@ export const DARK_PALETTE: MapPalette = {
     grid: '#1c3856',
     glow: '#38bdf8',
     marker: '#38bdf8',
+    attack: '#fb7185',
 };
 
 const POINTS = points as unknown as Record<string, [number, number] | undefined>;

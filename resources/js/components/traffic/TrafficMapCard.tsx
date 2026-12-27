@@ -1,8 +1,8 @@
 import { Component, lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from 'react';
 import { useDarkMode } from '../../hooks/useDarkMode';
 import { countryCodeToFlag } from '../IpGeoBadge';
-import type { TrafficMarker } from './world';
-import type { GlobeCommand } from './WorldGlobe';
+import { MAP_SUBJECTS, type MapSubject, type TrafficMarker } from './world';
+import type { GlobeCommand, GlobePoint } from './WorldGlobe';
 
 const WorldGlobe = lazy(() => import('./WorldGlobe'));
 const WorldMap = lazy(() => import('./WorldMap'));
@@ -51,7 +51,16 @@ function MapLoading({ mode }: { mode: MapMode }) {
     );
 }
 
-export function TrafficMapCard({ markers }: { markers: TrafficMarker[] }) {
+export function TrafficMapCard({
+    markers,
+    subject = 'traffic',
+    focus,
+}: {
+    markers: TrafficMarker[];
+    subject?: MapSubject;
+    focus?: GlobePoint;
+}) {
+    const { unit, label } = MAP_SUBJECTS[subject];
     const dark = useDarkMode();
     const [mode, setMode] = useState<MapMode | null>(null);
     const [globeAvailable, setGlobeAvailable] = useState(true);
@@ -81,7 +90,7 @@ export function TrafficMapCard({ markers }: { markers: TrafficMarker[] }) {
 
     return (
         <section
-            aria-label="Peta asal request"
+            aria-label={`Peta ${label}`}
             className="relative h-[420px] overflow-hidden rounded-xl border border-slate-200 bg-gradient-to-b from-sky-50 to-white shadow-sm lg:h-[520px] dark:border-slate-800 dark:from-slate-900 dark:to-slate-950"
         >
             {mode === '3d' && (
@@ -95,6 +104,8 @@ export function TrafficMapCard({ markers }: { markers: TrafficMarker[] }) {
                             <Suspense fallback={<MapLoading mode="3d" />}>
                                 <WorldGlobe
                                     markers={markers}
+                                    subject={subject}
+                                    focus={focus}
                                     dark={dark}
                                     rotating={rotating}
                                     command={command}
@@ -108,7 +119,7 @@ export function TrafficMapCard({ markers }: { markers: TrafficMarker[] }) {
             {mode === '2d' && (
                 <div className="absolute inset-0 px-4 pt-14 pb-4">
                     <Suspense fallback={<MapLoading mode="2d" />}>
-                        <WorldMap markers={markers} dark={dark} onHover={onHover} />
+                        <WorldMap markers={markers} subject={subject} dark={dark} onHover={onHover} />
                     </Suspense>
                 </div>
             )}
@@ -119,7 +130,7 @@ export function TrafficMapCard({ markers }: { markers: TrafficMarker[] }) {
                         {countryCodeToFlag(hovered.countryCode)} {hovered.name}
                     </span>
                     <span className="ml-2 text-slate-500 tabular-nums dark:text-slate-400">
-                        {hovered.count.toLocaleString('id-ID')} request
+                        {hovered.count.toLocaleString('id-ID')} {unit}
                     </span>
                 </div>
             )}

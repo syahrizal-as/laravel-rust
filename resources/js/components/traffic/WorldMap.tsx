@@ -1,8 +1,9 @@
-import { DARK_PALETTE, LIGHT_PALETTE, markerScale, type TrafficMarker } from './world';
+import { DARK_PALETTE, LIGHT_PALETTE, MAP_SUBJECTS, type MapSubject, markerScale, type TrafficMarker } from './world';
 import { OUTLINES } from './outlines';
 
 interface WorldMapProps {
     markers: TrafficMarker[];
+    subject: MapSubject;
     dark: boolean;
     onHover: (marker: TrafficMarker | null) => void;
 }
@@ -24,12 +25,13 @@ const GRID_PATH = [
 ].join('');
 
 /** Flat map for devices without WebGL, and for anyone who prefers it over the globe. */
-export default function WorldMap({ markers, dark, onHover }: WorldMapProps) {
+export default function WorldMap({ markers, subject, dark, onHover }: WorldMapProps) {
     const palette = dark ? DARK_PALETTE : LIGHT_PALETTE;
+    const { color, label } = MAP_SUBJECTS[subject];
     const busiest = Math.max(1, ...markers.map((marker) => marker.count));
 
     return (
-        <svg viewBox="-180 -84 360 142" className="h-full w-full" role="img" aria-label="Peta asal request">
+        <svg viewBox="-180 -84 360 142" className="h-full w-full" role="img" aria-label={`Peta ${label}`}>
             <path d={GRID_PATH} stroke={palette.grid} strokeWidth={0.3} fill="none" />
             <path d={LAND_PATH} fill={palette.land} stroke={palette.border} strokeWidth={0.3} strokeLinejoin="round" />
             {markers.map((marker) => {
@@ -38,7 +40,7 @@ export default function WorldMap({ markers, dark, onHover }: WorldMapProps) {
                     <g
                         key={marker.countryCode}
                         transform={`translate(${marker.lon} ${-marker.lat})`}
-                        fill={palette.marker}
+                        fill={palette[color]}
                         onPointerEnter={() => onHover(marker)}
                         onPointerLeave={() => onHover(null)}
                     >
@@ -48,7 +50,7 @@ export default function WorldMap({ markers, dark, onHover }: WorldMapProps) {
                                 r={radius}
                                 className="animate-map-pulse"
                                 fill="none"
-                                stroke={palette.marker}
+                                stroke={palette[color]}
                                 strokeWidth={0.5}
                             />
                         )}
