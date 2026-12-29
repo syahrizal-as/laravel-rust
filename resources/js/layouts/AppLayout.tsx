@@ -119,7 +119,7 @@ function initials(name: string): string {
 }
 
 export default function AppLayout({ title, children }: AppLayoutProps) {
-    const { auth, navigation, name, status, errors } = usePage<SharedProps>().props;
+    const { auth, navigation, name, status, warning, errors } = usePage<SharedProps>().props;
     const { theme, toggleTheme } = useTheme();
     const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
     const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -130,14 +130,19 @@ export default function AppLayout({ title, children }: AppLayoutProps) {
             setToast({ type: 'error', message: String(errorEntries[0]) });
             return;
         }
+        if (warning) {
+            setToast({ type: 'error', message: warning });
+            return;
+        }
         if (status) {
             setToast({ type: 'success', message: status });
         }
-    }, [status, errors]);
+    }, [status, warning, errors]);
 
     useEffect(() => {
         if (!toast) return;
-        const timer = window.setTimeout(() => setToast(null), 4500);
+        // A warning usually asks the reader to do something, so it stays longer.
+        const timer = window.setTimeout(() => setToast(null), toast.type === 'error' ? 12000 : 4500);
         return () => window.clearTimeout(timer);
     }, [toast]);
 

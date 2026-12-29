@@ -2,7 +2,7 @@ use std::io::Read;
 
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
-use laravel::model::{create, update};
+use laravel::model::create;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::time::{SignedDuration, Timestamp};
@@ -174,17 +174,7 @@ pub async fn run(
             server.label, app.id, app.path, app.branch, user.email, requester_ip
         );
 
-        match notifications::send_approval_prompt(&prompt, cr.id, &nonce).await {
-            Ok(msg_id) => {
-                update!(cr {
-                    telegram_message_id: Some(msg_id),
-                })
-                .await?;
-            }
-            Err(err) => {
-                tracing::warn!(change_request_id = cr.id, error = %err, "Failed sending Ops Telegram approval prompt");
-            }
-        }
+        let not_sent = notifications::request_owner_approval(&mut cr, &prompt).await?;
 
         AuditLog::record(
             Some(user.id),
@@ -202,13 +192,16 @@ pub async fn run(
         )
         .await?;
 
-        session.flash(
-            "status",
-            format!(
-                "Permintaan `{}` untuk `{}` di {} dikirim ke Telegram untuk approval (berlaku 15 menit).",
-                op, app.id, server.label
+        match not_sent {
+            None => session.flash(
+                "status",
+                format!(
+                    "Permintaan `{}` untuk `{}` di {} dikirim ke Telegram untuk approval (berlaku 15 menit).",
+                    op, app.id, server.label
+                ),
             ),
-        );
+            Some(err) => session.flash("warning", notifications::approval_not_sent_notice(cr.id, &err)),
+        }
         return Ok(Redirect::back());
     }
 

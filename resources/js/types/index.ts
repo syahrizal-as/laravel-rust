@@ -109,6 +109,7 @@ export interface AlertItem {
 export interface SharedProps {
     name: string;
     status?: string | null;
+    warning?: string | null;
     auth: AuthContext | null;
     navigation: NavMenuItem[];
     [key: string]: unknown;

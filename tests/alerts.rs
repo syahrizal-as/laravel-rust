@@ -388,3 +388,59 @@ async fn owner_can_bulk_resolve_open_alerts_and_viewer_is_denied(app: Applicatio
         .unwrap();
     assert!(audit.is_some());
 }
+
+mod approval_callbacks {
+    use app::notifications::{
+        ApprovalDecision, CALLBACK_DATA_MAX_BYTES, approval_callback_data, callback_token_matches,
+        parse_approval_callback,
+    };
+
+    // Ops and transfer nonces are 64 hex characters, Access Control's 32.
+    const OPS_NONCE: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    const ACCESS_NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn every_button_fits_telegrams_callback_data_limit() {
+        let long_nonce = "f".repeat(200);
+        for nonce in [OPS_NONCE, ACCESS_NONCE, long_nonce.as_str()] {
+            for decision in [ApprovalDecision::Approve, ApprovalDecision::Reject] {
+                let data = approval_callback_data(i64::MAX, nonce, decision);
+                assert!(data.len() <= CALLBACK_DATA_MAX_BYTES, "{} bytes: {data}", data.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_button_is_read_back_as_its_request_and_decision() {
+        let approve = approval_callback_data(27, OPS_NONCE, ApprovalDecision::Approve);
+        assert_eq!(approve, "27:9f86d081884c7d65:a");
+        let (id, token, decision) = parse_approval_callback(&approve).unwrap();
+        assert_eq!((id, decision), (27, ApprovalDecision::Approve));
+        assert!(callback_token_matches(OPS_NONCE, token));
+
+        let reject = approval_callback_data(27, OPS_NONCE, ApprovalDecision::Reject);
+        assert_eq!(parse_approval_callback(&reject).unwrap().2, ApprovalDecision::Reject);
+
+        // Buttons already sent in the long form keep working.
+        let old = format!("12:{ACCESS_NONCE}:approve");
+        let (id, token, decision) = parse_approval_callback(&old).unwrap();
+        assert_eq!((id, decision), (12, ApprovalDecision::Approve));
+        assert!(callback_token_matches(ACCESS_NONCE, token));
+    }
+
+    #[test]
+    fn a_forged_or_cut_short_button_is_refused() {
+        assert!(!callback_token_matches(OPS_NONCE, "0000000000000000"));
+        assert!(!callback_token_matches(OPS_NONCE, "9f86"));
+        assert!(!callback_token_matches(OPS_NONCE, ""));
+        assert!(!callback_token_matches(ACCESS_NONCE, &OPS_NONCE[..16]));
+        for data in [
+            "27:9f86d081884c7d65:x",
+            "27:9f86d081884c7d65",
+            "abc:9f86d081884c7d65:a",
+            "",
+        ] {
+            assert!(parse_approval_callback(data).is_none(), "{data}");
+        }
+    }
+}

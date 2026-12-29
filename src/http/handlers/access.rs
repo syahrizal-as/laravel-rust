@@ -629,17 +629,7 @@ pub async fn store_rule(
             target_ip, form.port, server.label, ttl_label, user.email, requester_ip, reason
         );
 
-        match notifications::send_approval_prompt(&prompt, cr.id, &nonce).await {
-            Ok(msg_id) => {
-                update!(cr {
-                    telegram_message_id: Some(msg_id),
-                })
-                .await?;
-            }
-            Err(err) => {
-                tracing::warn!(change_request_id = cr.id, error = %err, "Failed sending Telegram approval prompt");
-            }
-        }
+        let not_sent = notifications::request_owner_approval(&mut cr, &prompt).await?;
 
         AuditLog::record(
             Some(user.id),
@@ -658,13 +648,16 @@ pub async fn store_rule(
         )
         .await?;
 
-        session.flash(
-            "status",
-            format!(
-                "Permintaan allow {}:{} di {} dikirim ke Telegram untuk approval (berlaku 15 menit).",
-                target_ip, form.port, server.label
+        match not_sent {
+            None => session.flash(
+                "status",
+                format!(
+                    "Permintaan allow {}:{} di {} dikirim ke Telegram untuk approval (berlaku 15 menit).",
+                    target_ip, form.port, server.label
+                ),
             ),
-        );
+            Some(err) => session.flash("warning", notifications::approval_not_sent_notice(cr.id, &err)),
+        }
         return Ok(Redirect::back());
     }
 
@@ -898,12 +891,7 @@ async fn destroy_rule_inner(
             rule.ip, rule.port, server.label, rule.id, user.email, detected.ip
         );
 
-        if let Ok(msg_id) = notifications::send_approval_prompt(&prompt, cr.id, &nonce).await {
-            update!(cr {
-                telegram_message_id: Some(msg_id),
-            })
-            .await?;
-        }
+        let not_sent = notifications::request_owner_approval(&mut cr, &prompt).await?;
 
         AuditLog::record(
             Some(user.id),
@@ -921,13 +909,16 @@ async fn destroy_rule_inner(
         )
         .await?;
 
-        session.flash(
-            "status",
-            format!(
-                "Permintaan revoke {}:{} di {} (milik user lain) dikirim ke Telegram untuk approval.",
-                rule.ip, rule.port, server.label
+        match not_sent {
+            None => session.flash(
+                "status",
+                format!(
+                    "Permintaan revoke {}:{} di {} (milik user lain) dikirim ke Telegram untuk approval.",
+                    rule.ip, rule.port, server.label
+                ),
             ),
-        );
+            Some(err) => session.flash("warning", notifications::approval_not_sent_notice(cr.id, &err)),
+        }
         return Ok(Redirect::back());
     }
 
