@@ -28,6 +28,9 @@ MANAGED_LOCK_FILE = os.path.join(STATE_DIR, "managed.lock")
 LOG_TAIL_BYTES = 7000
 MAX_INPUT_BYTES = 65536
 CHECK_TIMEOUT_SECS = 45
+# Stays well inside JagaServer's 125s wait for the start command.
+LIST_TIMEOUT_SECS = 90
+EVENTS_PAGE_SIZE = 2000
 
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 REMOTE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*:[^\x00-\x1f]*")
@@ -35,7 +38,7 @@ REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 CREDENTIAL_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
 USAGE = (
     "Usage: sentinel-transfer {list|status|stop"
-    "|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>"
+    "|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>|files <run-id> <offset>"
     "|source-save|source-delete <id>|remote-save|remote-delete <id>|remote-check <id>}"
 )
 
@@ -209,10 +212,8 @@ def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, m
         raise Rejected("Remote target must look like 'name:' or 'name:folder'")
 
     rclone = find_rclone(cfg)
-    argv = [rclone, "move", path, remote["target"]]
-    if cfg.get("rclone_config") and not remote.get("managed"):
-        argv += ["--config", cfg["rclone_config"]]
-
+    # The filters pick the files once, for the listing; the move is then held to that snapshot.
+    filters = []
     if file_list_id != "-":
         # rclone refuses --files-from combined with any other filter.
         if date_from or date_to:
@@ -221,18 +222,23 @@ def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, m
         if not os.path.isfile(file_list):
             raise Rejected(f"File list is missing: {file_list}")
         check_file_list(file_list)
-        argv += ["--files-from", file_list]
+        filters += ["--files-from", file_list]
     if date_from and date_to and date_from > date_to:
         raise Rejected("Start date is after end date")
+    # rclone's age filters compare each file's modification time, not when it was created.
     if date_from:
-        argv += ["--max-age", date_from.isoformat()]
+        filters += ["--max-age", date_from.isoformat()]
     if date_to:
-        argv += ["--min-age", (date_to + datetime.timedelta(days=1)).isoformat()]
+        filters += ["--min-age", (date_to + datetime.timedelta(days=1)).isoformat()]
+    listing = [rclone, "lsjson", "-R", "--files-only", "--no-mimetype", path, *filters]
 
-    argv += ["-v", "--stats=30s"]
+    argv = [rclone, "move", path, remote["target"]]
+    if cfg.get("rclone_config") and not remote.get("managed"):
+        argv += ["--config", cfg["rclone_config"]]
+    argv += ["--use-json-log", "-v", "--stats=30s"]
     if mode == "dry-run":
         argv.append("--dry-run")
-    return argv, source.get("run_as"), remote
+    return listing, argv, source.get("run_as"), remote
 
 
 def look_up_user(name):
@@ -242,19 +248,29 @@ def look_up_user(name):
         raise Rejected(f"run_as user does not exist: {name}") from None
 
 
-def write_rclone_config(remote, user):
-    """Give rclone a private copy it may refresh the access token in; the stored credentials stay root-only."""
+def private_folder(user):
+    """A folder only the run_as user can read, for rclone's config copy and the run's file list."""
     is_root = os.geteuid() == 0
     folder = tempfile.mkdtemp(prefix="jaga-transfer-", dir="/run" if is_root else None)
-    path = os.path.join(folder, "rclone.conf")
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-        f.write(f"[{remote['id']}]\ntype = drive\nscope = drive\n")
-        for key in ("client_id", "client_secret", "token"):
-            f.write(f"{key} = {remote[key]}\n")
     if is_root:
-        os.chown(path, user.pw_uid, user.pw_gid)
         os.chown(folder, user.pw_uid, user.pw_gid)
+    return folder
+
+
+def write_private_file(folder, name, text, user):
+    path = os.path.join(folder, name)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)
+    if os.geteuid() == 0:
+        os.chown(path, user.pw_uid, user.pw_gid)
     return path
+
+
+def write_rclone_config(remote, user, folder):
+    """Give rclone a private copy it may refresh the access token in; the stored credentials stay root-only."""
+    lines = [f"[{remote['id']}]", "type = drive", "scope = drive"]
+    lines += [f"{key} = {remote[key]}" for key in ("client_id", "client_secret", "token")]
+    return write_private_file(folder, "rclone.conf", "\n".join(lines) + "\n", user)
 
 
 def rclone_env(user):
@@ -276,6 +292,59 @@ def drop_privileges_to(user):
     return apply
 
 
+def list_files(listing, user):
+    """The files the filters pick right now, as rclone reports them."""
+    try:
+        result = subprocess.run(
+            listing,
+            env=rclone_env(user),
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=LIST_TIMEOUT_SECS,
+            preexec_fn=drop_privileges_to(user),
+        )
+    except subprocess.TimeoutExpired:
+        raise Rejected(f"Listing the source folder took longer than {LIST_TIMEOUT_SECS}s") from None
+    if result.returncode != 0:
+        raise Rejected("rclone lsjson: " + result.stderr.strip()[-600:])
+
+    files = []
+    for entry in json.loads(result.stdout):
+        item = {"path": entry["Path"], "size": entry["Size"], "modtime": entry["ModTime"]}
+        # --files-from-raw is one path per line, so such a name cannot be handed to the move.
+        if any(ord(char) < 32 for char in entry["Path"]):
+            item["skipped"] = "File name contains a control character such as a line break"
+        files.append(item)
+    return files
+
+
+def file_event(entry):
+    """What a line of rclone's JSON log says about one file, if anything.
+
+    A file counts as sent once rclone removes it from the source (`Deleted`, after
+    `Copied (new)` / `Copied (replaced existing)`, or alone when the destination already
+    held an identical copy) or moves it server-side (`Moved (server-side)`). Any error
+    naming the file marks it failed; a later retry that succeeds overrides that.
+    """
+    path = entry.get("object")
+    if not isinstance(path, str) or not path or entry.get("objectType") == "string":
+        return None
+    msg = str(entry.get("msg", ""))
+    if entry.get("level") == "error":
+        return {"path": path, "status": "failed", "error": msg[:500], "at": entry.get("time")}
+    if msg == "Deleted" or msg.startswith("Moved"):
+        return {"path": path, "status": "sent", "error": None, "at": entry.get("time")}
+    return None
+
+
+def render(entry):
+    path = entry.get("object")
+    prefix = f"{path}: " if isinstance(path, str) and path else ""
+    return f"{entry.get('time', '')} {str(entry.get('level', '')).upper():<6}: {prefix}{entry.get('msg', '')}\n"
+
+
 def supervise(argv, user, state, ready_fd):
     os.setsid()
     devnull = os.open(os.devnull, os.O_RDWR)
@@ -293,7 +362,7 @@ def supervise(argv, user, state, ready_fd):
 
     signal.signal(signal.SIGTERM, on_stop)
 
-    with open(state["log_path"], "ab", buffering=0) as log:
+    with open(state["log_path"], "ab", buffering=0) as log, open(state["events_path"], "a", encoding="utf-8") as events:
         log.write(("$ " + " ".join(argv) + "\n").encode())
         try:
             proc = subprocess.Popen(
@@ -301,8 +370,8 @@ def supervise(argv, user, state, ready_fd):
                 env=rclone_env(user),
                 cwd="/",
                 stdin=devnull,
-                stdout=log,
-                stderr=log,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 preexec_fn=drop_privileges_to(user),
             )
         except (OSError, subprocess.SubprocessError) as exc:
@@ -314,6 +383,21 @@ def supervise(argv, user, state, ready_fd):
         state["supervisor_pid"] = os.getpid()
         write_state(state)
         os.close(ready_fd)
+
+        for raw in proc.stdout:
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                entry = None
+            if not isinstance(entry, dict):
+                log.write(raw)
+                continue
+            log.write(render(entry).encode("utf-8", errors="replace"))
+            # A dry-run sends nothing, so it never reports a file as sent.
+            event = file_event(entry) if state["mode"] == "move" else None
+            if event:
+                events.write(json.dumps(event, separators=(",", ":")) + "\n")
+                events.flush()
         exit_code = proc.wait()
 
         if exit_code == 0:
@@ -335,7 +419,7 @@ def start(args):
         if not ID_RE.fullmatch(value):
             raise Rejected("Ids may only contain letters, digits, '-' and '_'")
 
-    argv, run_as, remote = build_command(
+    listing, argv, run_as, remote = build_command(
         load_allowlist(), source_id, remote_id, file_list_id, parse_date(raw_from), parse_date(raw_to), mode
     )
     if not run_as:
@@ -347,21 +431,31 @@ def start(args):
         raise Rejected("Another transfer is still running on this host")
 
     run_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    folder = private_folder(user)
+    try:
+        # The move gets exactly the files listed here, so a file arriving mid-run is left for the next one.
+        files = list_files(listing, user)
+        snapshot = "".join(f["path"] + "\n" for f in files if "skipped" not in f)
+        argv += ["--files-from-raw", write_private_file(folder, "files.txt", snapshot, user)]
+        if remote.get("managed"):
+            argv += ["--config", write_rclone_config(remote, user, folder)]
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
     state = {
         "run_id": run_id,
         "mode": mode,
         "status": "running",
         "exit_code": None,
         "log_path": os.path.join(STATE_DIR, f"{run_id}.log"),
+        "events_path": os.path.join(STATE_DIR, f"{run_id}.events.jsonl"),
         "started_at": utc_now(),
         "finished_at": None,
     }
     write_state(state)
-    os.close(os.open(state["log_path"], os.O_CREAT | os.O_WRONLY, 0o640))
-
-    private_config = write_rclone_config(remote, user) if remote.get("managed") else None
-    if private_config:
-        argv += ["--config", private_config]
+    for path in (state["log_path"], state["events_path"]):
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o640))
 
     ready_read, ready_write = os.pipe()
     if os.fork() == 0:
@@ -369,8 +463,7 @@ def start(args):
             os.close(ready_read)
             supervise(argv, user, state, ready_write)
         finally:
-            if private_config:
-                shutil.rmtree(os.path.dirname(private_config), ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
             os._exit(0)
 
     os.close(ready_write)
@@ -378,7 +471,30 @@ def start(args):
         error = ready.read()
     if error:
         raise Rejected(error)
-    reply(describe(read_state()))
+    reply({**describe(read_state()), "files": files})
+
+
+def list_events(run_id, raw_offset):
+    """The per-file events of a run from line `offset` on, a page at a time."""
+    if not re.fullmatch(r"\d{1,9}", raw_offset):
+        raise Rejected("Offset must be a non-negative number")
+    offset = int(raw_offset)
+    events, more = [], False
+    try:
+        with open(os.path.join(STATE_DIR, f"{run_id}.events.jsonl"), encoding="utf-8") as f:
+            for number, line in enumerate(f):
+                if number < offset:
+                    continue
+                # The supervisor may be halfway through writing the last line.
+                if not line.endswith("\n"):
+                    break
+                if len(events) == EVENTS_PAGE_SIZE:
+                    more = True
+                    break
+                events.append(json.loads(line))
+    except FileNotFoundError:
+        pass
+    reply({"ok": True, "events": events, "next": offset + len(events), "more": more})
 
 
 def stop():
@@ -485,7 +601,8 @@ def check_remote(remote_id):
     user = look_up_user(run_as)
     rclone = find_rclone(cfg)
 
-    private_config = write_rclone_config(remote, user) if remote.get("managed") else None
+    folder = private_folder(user) if remote.get("managed") else None
+    private_config = write_rclone_config(remote, user, folder) if folder else None
     config = private_config or cfg.get("rclone_config")
     root = remote["target"].split(":", 1)[0] + ":"
 
@@ -509,8 +626,8 @@ def check_remote(remote_id):
     except subprocess.TimeoutExpired:
         raise Rejected(f"rclone did not answer within {CHECK_TIMEOUT_SECS}s") from None
     finally:
-        if private_config:
-            shutil.rmtree(os.path.dirname(private_config), ignore_errors=True)
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
 
     # Some remotes have no quota, so its absence does not fail the check.
     quota = json.loads(about.stdout) if about.returncode == 0 else {}
@@ -550,6 +667,8 @@ def main():
     }
     if action == "start":
         start(args)
+    elif action == "files" and len(args) == 2 and ID_RE.fullmatch(args[0]):
+        list_events(*args)
     elif action in plain and not args:
         plain[action]()
     elif action in by_id and len(args) == 1 and ID_RE.fullmatch(args[0]):

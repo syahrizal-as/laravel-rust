@@ -24,6 +24,7 @@ pub mod server_request_events;
 pub mod server_traffic;
 pub mod servers;
 pub mod transfer_remotes;
+pub mod transfer_run_files;
 pub mod transfer_sources;
 pub mod transfers;
 pub mod welcome;

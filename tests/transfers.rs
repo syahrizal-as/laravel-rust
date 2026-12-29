@@ -1,7 +1,8 @@
 use app::actions::seed_rbac;
-use app::models::{Server, TransferRun, User};
+use app::models::{Server, TransferFile, TransferRun, User};
 use app::transfers::{
-    HostTransfer, TransferCatalog, TransferPlan, has_recent_dry_run, parse_helper_reply, record_outcome,
+    FileEventPage, HostTransfer, ListedFile, TransferCatalog, TransferPlan, apply_file_events, has_recent_dry_run,
+    parse_helper_reply, record_listed_files, record_outcome,
 };
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -221,4 +222,176 @@ async fn transfer_settings_are_owner_only_and_keep_secrets_out_of_the_session(ap
         .assert_session_has_input("client_id", "id")
         .assert_session_missing_input("client_secret")
         .assert_session_missing_input("token");
+}
+
+/// As `rclone lsjson` prints them: nanoseconds and the host's own offset.
+fn listed(json: &str) -> Vec<ListedFile> {
+    serde_json::from_str(json).unwrap()
+}
+
+async fn files_of(run: &TransferRun) -> Vec<(String, String, Option<String>, bool)> {
+    let mut files = TransferFile::query()
+        .filter(TransferFile::transfer_run_id.eq(run.id))
+        .get()
+        .await
+        .unwrap();
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    files
+        .into_iter()
+        .map(|f| (f.relative_path, f.status, f.error, f.sent_at.is_some()))
+        .collect()
+}
+
+const LISTING: &str = r#"[
+    {"path": "panen.csv", "size": 120, "modtime": "2025-01-31T23:30:00.123456789+07:00"},
+    {"path": "arsip/panen.csv", "size": 80, "modtime": "2025-01-15T08:00:00+07:00"},
+    {"path": "rusak.csv", "size": 5, "modtime": "2025-01-02T00:00:00Z"},
+    {"path": "baris\nbaru.csv", "size": 1, "modtime": "2025-01-02T00:00:00Z", "skipped": "File name contains a control character"}
+]"#;
+
+#[laravel::test]
+async fn each_listed_file_is_pending_until_the_host_reports_it(_app: Application) {
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    let run = record_run(&server, &january(), "move", "running").await;
+    record_listed_files(&run, &listed(LISTING)).await.unwrap();
+
+    let stored = TransferFile::query()
+        .filter(TransferFile::relative_path.eq("panen.csv"))
+        .first()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (stored.size, stored.modtime.to_string().as_str()),
+        (120, "2025-01-31T16:30:00.123456Z")
+    );
+
+    let page: FileEventPage = parse_helper_reply(
+        r#"{"ok": true, "next": 4, "more": false, "events": [
+            {"path": "arsip/panen.csv", "status": "failed", "error": "rate limit", "at": "2026-01-02T03:04:05+07:00"},
+            {"path": "panen.csv", "status": "sent", "error": null, "at": "2026-01-02T03:04:06+07:00"},
+            {"path": "arsip/panen.csv", "status": "sent", "error": null, "at": "2026-01-02T03:05:00+07:00"},
+            {"path": "rusak.csv", "status": "failed", "error": "permission denied", "at": "2026-01-02T03:05:01+07:00"}
+        ]}"#,
+    )
+    .unwrap();
+    apply_file_events(&run, &page.events).await.unwrap();
+
+    assert_eq!(
+        files_of(&run).await,
+        vec![
+            ("arsip/panen.csv".to_owned(), "sent".to_owned(), None, true),
+            (
+                "baris\nbaru.csv".to_owned(),
+                "skipped".to_owned(),
+                Some("File name contains a control character".to_owned()),
+                false
+            ),
+            ("panen.csv".to_owned(), "sent".to_owned(), None, true),
+            (
+                "rusak.csv".to_owned(),
+                "failed".to_owned(),
+                Some("permission denied".to_owned()),
+                false
+            ),
+        ]
+    );
+}
+
+#[laravel::test]
+async fn files_still_pending_when_a_run_ends_are_closed(_app: Application) {
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    let host = |json: &str| parse_helper_reply::<HostTransfer>(json).unwrap();
+
+    let moved = record_run(&server, &january(), "move", "running").await;
+    record_listed_files(&moved, &listed(LISTING)).await.unwrap();
+    let page: FileEventPage =
+        parse_helper_reply(r#"{"ok": true, "next": 1, "events": [{"path": "panen.csv", "status": "sent"}]}"#).unwrap();
+    apply_file_events(&moved, &page.events).await.unwrap();
+    record_outcome(
+        &server,
+        moved.clone(),
+        &host(r#"{"ok":true,"run_id":"move-running","status":"stopped","exit_code":143}"#),
+    )
+    .await
+    .unwrap();
+
+    let statuses: Vec<(String, String)> = files_of(&moved)
+        .await
+        .into_iter()
+        .map(|(path, status, _, _)| (path, status))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ("arsip/panen.csv".to_owned(), "failed".to_owned()),
+            ("baris\nbaru.csv".to_owned(), "skipped".to_owned()),
+            ("panen.csv".to_owned(), "sent".to_owned()),
+            ("rusak.csv".to_owned(), "failed".to_owned()),
+        ]
+    );
+    let (_, _, error, _) = &files_of(&moved).await[0];
+    assert!(error.as_deref().unwrap().contains("`stopped`"));
+
+    let dry = record_run(&server, &january(), "dry-run", "running").await;
+    record_listed_files(&dry, &listed(LISTING)).await.unwrap();
+    // A dry-run's rows are never marked sent, even if a report claimed so.
+    record_outcome(
+        &server,
+        dry.clone(),
+        &host(r#"{"ok":true,"run_id":"dry-run-running","status":"ok","exit_code":0}"#),
+    )
+    .await
+    .unwrap();
+    assert!(
+        files_of(&dry)
+            .await
+            .iter()
+            .all(|(_, status, _, sent)| status == "skipped" && !sent)
+    );
+}
+
+#[laravel::test]
+async fn run_file_log_is_listed_failures_first_for_the_runs_server_only(app: Application) {
+    seed_rbac().await.unwrap();
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    let other = create!(Server::factory() { label: "Serpong" }).await.unwrap();
+    let viewer = create!(User::factory() { email: "viewer@hermes.local" }).await.unwrap();
+    viewer.assign_role("viewer").await.unwrap();
+    let owner = create!(User::factory() { email: "owner@hermes.local" }).await.unwrap();
+    owner.assign_role("owner").await.unwrap();
+
+    let run = record_run(&server, &january(), "move", "running").await;
+    record_listed_files(&run, &listed(LISTING)).await.unwrap();
+    let page: FileEventPage = parse_helper_reply(
+        r#"{"ok": true, "next": 1, "events": [{"path": "rusak.csv", "status": "failed", "error": "permission denied"}]}"#,
+    )
+    .unwrap();
+    apply_file_events(&run, &page.events).await.unwrap();
+
+    let url = format!("/servers/{}/transfers/{}/files", server.id, run.id);
+    app.get(&url).acting_as(&viewer).await.assert_status(403);
+    app.get(format!("/servers/{}/transfers/{}/files", other.id, run.id))
+        .acting_as(&owner)
+        .await
+        .assert_status(404);
+
+    app.get(&url)
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_json_path("total", 4)
+        .assert_json_path("files.0.relative_path", "rusak.csv")
+        .assert_json_path("files.0.status", "failed")
+        .assert_json_path("files.0.error", "permission denied");
+
+    app.get(format!("/servers/{}/transfers", server.id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Transfers")
+        .equals(&format!("fileCounts.{}.pending", run.id), 2)
+        .equals(&format!("fileCounts.{}.failed", run.id), 1)
+        .equals(&format!("fileCounts.{}.skipped", run.id), 1);
 }

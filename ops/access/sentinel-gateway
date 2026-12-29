@@ -101,6 +101,14 @@ case "$cmd" in
         fi
         exec sudo -n /usr/local/sbin/sentinel-transfer "$action" "$id"
         ;;
+    "transfer files "*)
+        read -r _ _ run_id offset extra <<<"$cmd"
+        if [[ ! "${run_id:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${offset:-}" =~ ^[0-9]+$ || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: transfer files <run-id> <offset>"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-transfer files "$run_id" "$offset"
+        ;;
     "transfer start "*)
         read -r _ _ source remote list from to mode extra <<<"$cmd"
         if [[ ! "${source:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${remote:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${list:-}" =~ ^[A-Za-z0-9_-]+$ \

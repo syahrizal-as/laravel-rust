@@ -1,4 +1,5 @@
 use laravel::auth::Authenticated;
+use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -33,7 +34,7 @@ pub struct StoreTransferInput {
     pub confirm: bool,
 }
 
-async fn ensure_transfers_authorized(user: &User) -> laravel::Result<()> {
+pub(super) async fn ensure_transfers_authorized(user: &User) -> laravel::Result<()> {
     if user.has_role("owner").await? || user.has_permission("transfers.run").await? {
         return Ok(());
     }
@@ -296,6 +297,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> 
         .await?;
 
     let can_manage_settings = user.has_role("owner").await? || user.has_permission("transfers.manage").await?;
+    let file_counts = count_files_by_status(&runs).await?;
 
     Ok(inertia::render(
         "Servers/Transfers",
@@ -304,10 +306,34 @@ pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> 
             catalog,
             hostError => host_error,
             runs,
+            fileCounts => file_counts,
             isOwner => can_manage_settings,
             pendingRequests => pending_requests,
         },
     ))
+}
+
+/// `{ "<run id>": { "<status>": count } }` for the runs on the page.
+async fn count_files_by_status(runs: &[TransferRun]) -> laravel::Result<serde_json::Value> {
+    let ids: Vec<i64> = runs.iter().map(|run| run.id).collect();
+    let mut counts = serde_json::Map::new();
+    if ids.is_empty() {
+        return Ok(counts.into());
+    }
+    let rows = db::query!(
+        "SELECT transfer_run_id, status, COUNT(*) AS total FROM transfer_files WHERE transfer_run_id IN ({...ids}) GROUP BY transfer_run_id, status"
+    )
+    .select()
+    .await?;
+    for row in rows {
+        let run_id: i64 = row.try_get("transfer_run_id")?;
+        let status: String = row.try_get("status")?;
+        let total: i64 = row.try_get("total")?;
+        counts
+            .entry(run_id.to_string())
+            .or_insert_with(|| serde_json::json!({}))[status] = total.into();
+    }
+    Ok(counts.into())
 }
 
 pub async fn show(

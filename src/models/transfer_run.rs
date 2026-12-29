@@ -20,4 +20,23 @@ pub struct TransferRun {
     pub log_tail: Option<String>,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    #[default]
+    pub file_events_seen: i32,
+}
+
+/// One file a run was asked to move: `pending` until the host reports it `sent` or `failed`;
+/// `skipped` when it was only listed by a dry-run or could not be passed to rclone.
+#[model]
+pub struct TransferFile {
+    pub id: i64,
+    pub transfer_run_id: i64,
+    pub relative_path: String,
+    pub size: i64,
+    pub modtime: Timestamp,
+    #[default]
+    pub status: String,
+    pub error: Option<String>,
+    pub sent_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
