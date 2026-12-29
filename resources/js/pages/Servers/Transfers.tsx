@@ -40,7 +40,15 @@ interface TransfersProps {
     runs: TransferRunItem[];
     fileCounts: Record<string, TransferFileCounts>;
     isOwner: boolean;
-    pendingRequests: { id: number; payload: TransferPlan; expires_at: string }[];
+    pendingRequests: PendingMove[];
+}
+
+interface PendingMove {
+    id: number;
+    payload: TransferPlan;
+    expires_at: string;
+    requested_by: string;
+    can_decide: boolean;
 }
 
 const POLL_INTERVAL_MS = 4000;
@@ -161,6 +169,7 @@ export default function ServerTransfers({
     const [dateTo, setDateTo] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [confirmingMove, setConfirmingMove] = useState(false);
+    const [deciding, setDeciding] = useState<{ id: number; decision: 'approve' | 'reject' } | null>(null);
 
     // Mini Terminal (Read-Only)
     const [termCwd, setTermCwd] = useState('/var/www');
@@ -367,6 +376,24 @@ export default function ServerTransfers({
         );
     };
 
+    const decide = (id: number, decision: 'approve' | 'reject') => {
+        setSubmitting(true);
+        router.post(
+            `/access/change-requests/${id}/${decision}`,
+            {},
+            {
+                preserveScroll: true,
+                preserveState: true,
+                onFinish: () => {
+                    setSubmitting(false);
+                    setDeciding(null);
+                    router.reload({ only: ['runs', 'fileCounts', 'pendingRequests'] });
+                    void refresh();
+                },
+            },
+        );
+    };
+
     const stop = () => {
         setSubmitting(true);
         router.delete(`${baseUrl}/current`, {
@@ -407,12 +434,68 @@ export default function ServerTransfers({
 
                 {pendingRequests.length > 0 && (
                     <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200">
-                        <div className="font-semibold">Menunggu approval owner di Telegram atau Access Control</div>
-                        <ul className="mt-2 space-y-1">
+                        <div className="font-semibold">Menunggu approval owner</div>
+                        <ul className="mt-2 space-y-3">
                             {pendingRequests.map((req) => (
-                                <li key={req.id} className="break-words">
-                                    #{req.id} · {req.payload.source_path} → {req.payload.remote_target} (
-                                    {describeFilter(req.payload)}) · berlaku sampai {formatWib(req.expires_at)}
+                                <li key={req.id} className="space-y-2">
+                                    <div className="break-words">
+                                        #{req.id} · {req.payload.source_path} → {req.payload.remote_target} (
+                                        {describeFilter(req.payload)}) · diminta {req.requested_by} · berlaku sampai{' '}
+                                        {formatWib(req.expires_at)}
+                                    </div>
+                                    {!req.can_decide ? (
+                                        <p className="text-amber-700/80 dark:text-amber-200/70">
+                                            Putuskan lewat Telegram. Di sini hanya owner dari IP yang sama dengan
+                                            peminta yang bisa approve.
+                                        </p>
+                                    ) : deciding?.id === req.id ? (
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-medium">
+                                                {deciding.decision === 'approve'
+                                                    ? 'Approve? Transfer langsung jalan dan file di server DIHAPUS setelah terkirim.'
+                                                    : 'Tolak permintaan ini?'}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                disabled={submitting}
+                                                onClick={() => decide(req.id, deciding.decision)}
+                                                className={
+                                                    deciding.decision === 'approve'
+                                                        ? 'rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50'
+                                                        : 'rounded bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-500 disabled:opacity-50'
+                                                }
+                                            >
+                                                {deciding.decision === 'approve' ? 'Ya, approve' : 'Ya, tolak'}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={submitting}
+                                                onClick={() => setDeciding(null)}
+                                                className="rounded border border-slate-400/40 px-2.5 py-1 font-medium hover:bg-slate-500/10 disabled:opacity-50"
+                                            >
+                                                Batal
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div className="flex gap-2">
+                                            <button
+                                                type="button"
+                                                disabled={submitting}
+                                                onClick={() => setDeciding({ id: req.id, decision: 'approve' })}
+                                                className="rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                                            >
+                                                Approve
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={submitting}
+                                                onClick={() => setDeciding({ id: req.id, decision: 'reject' })}
+                                                className="rounded border border-rose-500/40 px-2.5 py-1 font-medium text-rose-600 hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-300"
+                                            >
+                                                Tolak
+                                            </button>
+                                        </div>
+                                    )}
                                 </li>
                             ))}
                         </ul>
