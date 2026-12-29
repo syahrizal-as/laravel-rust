@@ -181,6 +181,9 @@ pub struct TransferPlan {
     pub file_list_id: Option<String>,
     pub date_from: Option<Date>,
     pub date_to: Option<Date>,
+    /// Move at most this many files, oldest modtime first. Older approval payloads lack it.
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 impl TransferPlan {
@@ -192,6 +195,7 @@ impl TransferPlan {
         file_list_id: Option<&str>,
         date_from: Option<Date>,
         date_to: Option<Date>,
+        limit: Option<u32>,
     ) -> Result<Self, String> {
         let source = catalog
             .sources
@@ -235,6 +239,7 @@ impl TransferPlan {
             file_list_id: file_list_id.map(str::to_owned),
             date_from,
             date_to,
+            limit,
         })
     }
 
@@ -247,10 +252,19 @@ impl TransferPlan {
             file_list_id: run.file_list_id.clone(),
             date_from: run.date_from,
             date_to: run.date_to,
+            limit: run.file_limit.and_then(|limit| u32::try_from(limit).ok()),
         }
     }
 
     pub fn filter_label(&self) -> String {
+        let picked = self.picked_label();
+        match self.limit {
+            Some(limit) => format!("{picked}, maks. {limit} file tertua (modtime)"),
+            None => picked,
+        }
+    }
+
+    fn picked_label(&self) -> String {
         match (&self.file_list_id, self.date_from, self.date_to) {
             (Some(list), _, _) => format!("daftar file `{list}`"),
             (None, Some(from), Some(to)) => format!("file diubah (modtime) {from} s.d. {to}"),
@@ -260,16 +274,21 @@ impl TransferPlan {
         }
     }
 
-    fn start_command(&self, mode: &str) -> String {
+    pub fn start_command(&self, mode: &str) -> String {
         let date = |d: Option<Date>| d.map_or_else(|| "-".to_owned(), |d| d.to_string());
-        format!(
+        let command = format!(
             "transfer start {} {} {} {} {} {mode}",
             self.source_id,
             self.remote_id,
             self.file_list_id.as_deref().unwrap_or("-"),
             date(self.date_from),
             date(self.date_to),
-        )
+        );
+        // Left off without a limit, so hosts with the previous helper still accept the command.
+        match self.limit {
+            Some(limit) => format!("{command} {limit}"),
+            None => command,
+        }
     }
 }
 
@@ -387,6 +406,7 @@ pub async fn start_transfer(
         file_list_id: plan.file_list_id.clone(),
         date_from: plan.date_from,
         date_to: plan.date_to,
+        file_limit: plan.limit.and_then(|limit| i32::try_from(limit).ok()),
         status: "running",
         exit_code: None,
         log_tail: None,

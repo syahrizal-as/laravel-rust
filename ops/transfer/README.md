@@ -9,6 +9,15 @@ Helper untuk menjalankan `rclone move` dari server yang dipantau ke Google Drive
 2. **Start Move** hanya diterima jika ada Dry-Run sukses dengan pilihan yang sama dalam 24 jam terakhir, lalu menunggu approval owner (Telegram atau Access Control, 15 menit).
 3. **Stop** mengirim SIGTERM ke rclone. File yang belum selesai terkirim tetap ada di server.
 
+## Limit (Batch File Tertua)
+`start ... <dry-run|move> <limit>` memindah paling banyak `limit` file (1–999999). Kalau limit tidak diisi, perintahnya sama persis seperti sebelumnya: semua file yang cocok filter dipindah.
+
+1. Daftar dari `rclone lsjson` (dengan filter tanggal atau daftar file yang sama) diurutkan menurut ModTime, dari yang tertua. ModTime dibaca sampai nanodetik. Kalau ModTime-nya sama, urutannya menurut path.
+2. Hanya `limit` file pertama yang masuk snapshot `--files-from-raw` dan dicatat di log per file. File yang tidak bisa dipindah (`skipped`) tidak dihitung ke limit.
+3. `rclone move` tetap hanya memakai `--files-from-raw`, tanpa `--max-age`/`--min-age`.
+
+Karena file yang sudah pindah terhapus dari sumber, run berikutnya dengan limit yang sama mengambil batch tertua berikutnya. Start Move butuh Dry-Run sukses dengan limit yang sama. Limit butuh helper dan `sentinel-gateway` versi baru. Tanpa limit, helper lama tetap menerima perintahnya.
+
 ## Izin Hapus di Folder Sumber
 `rclone move` menghapus setiap file sumber setelah tersalin. Untuk itu user `run_as` (misalnya `www-data`) butuh izin **tulis di folder yang berisi file itu**, bukan cuma izin baca file-nya. Folder milik `root:root` dengan mode 755 membuat semua file tersalin ke Drive, tetapi run tetap `failed` karena setiap penghapusan ditolak.
 

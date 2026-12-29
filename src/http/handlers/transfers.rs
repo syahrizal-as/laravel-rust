@@ -28,6 +28,8 @@ pub struct StoreTransferInput {
     pub file_list_id: Option<String>,
     pub date_from: Option<Date>,
     pub date_to: Option<Date>,
+    #[validate(min_value(1), max_value(999_999), label = "limit")]
+    pub limit: Option<u32>,
     #[validate(required, one_of("dry-run", "move"))]
     pub mode: String,
     #[serde(default)]
@@ -414,6 +416,7 @@ pub async fn store(
         input.file_list_id.as_deref(),
         input.date_from,
         input.date_to,
+        input.limit,
     ) {
         Ok(plan) => plan,
         Err(err) => invalid!(source_id => err),
