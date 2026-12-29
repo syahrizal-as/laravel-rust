@@ -15,6 +15,7 @@ pub struct TransferRun {
     pub file_list_id: Option<String>,
     pub date_from: Option<Date>,
     pub date_to: Option<Date>,
+    pub file_limit: Option<i32>,
     pub status: String,
     pub exit_code: Option<i32>,
     pub log_tail: Option<String>,

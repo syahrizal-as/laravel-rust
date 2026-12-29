@@ -39,12 +39,14 @@ EVENTS_PAGE_SIZE = 2000
 PERMISSION_CHECK_SECS = 15
 
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+LIMIT_RE = re.compile(r"[1-9][0-9]{0,5}")
+MODTIME_RE = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)")
 REMOTE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*:[^\x00-\x1f]*")
 REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 CREDENTIAL_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
 USAGE = (
     "Usage: sentinel-transfer {list|status|stop"
-    "|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>|files <run-id> <offset>"
+    "|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move> [limit]|files <run-id> <offset>"
     "|source-save|source-delete <id>|remote-save|remote-delete <id>|remote-check <id>|check-permissions <source>}"
 )
 
@@ -522,10 +524,33 @@ def supervise(argv, user, state, ready_fd):
     write_state(state)
 
 
+def modtime_key(entry):
+    """Orders rclone's ModTime exactly: it carries nanoseconds and an offset, which
+    datetime.fromisoformat only reads from Python 3.11 on."""
+    match = MODTIME_RE.fullmatch(entry["modtime"])
+    if not match:
+        raise Rejected(f"Unexpected ModTime from rclone: {entry['modtime']}")
+    seconds, fraction, offset = match.groups()
+    zone = "+00:00" if offset == "Z" else offset
+    moment = datetime.datetime.fromisoformat(seconds + zone).timestamp()
+    return (int(moment), int((fraction or "0")[:9].ljust(9, "0")), entry["path"])
+
+
+def keep_oldest(files, limit):
+    """The `limit` oldest files by modification time. Files that could never be moved stay
+    listed, so each run still reports them as skipped."""
+    movable = sorted((f for f in files if "skipped" not in f), key=modtime_key)
+    return movable[:limit] + [f for f in files if "skipped" in f]
+
+
 def start(args):
-    if len(args) != 6 or args[5] not in ("dry-run", "move"):
+    if len(args) not in (6, 7) or args[5] not in ("dry-run", "move"):
         raise Rejected(USAGE)
-    source_id, remote_id, file_list_id, raw_from, raw_to, mode = args
+    source_id, remote_id, file_list_id, raw_from, raw_to, mode = args[:6]
+    raw_limit = args[6] if len(args) == 7 else "-"
+    if raw_limit != "-" and not LIMIT_RE.fullmatch(raw_limit):
+        raise Rejected("Limit must be a whole number from 1 to 999999, or '-' for no limit")
+    limit = None if raw_limit == "-" else int(raw_limit)
     for value in (source_id, remote_id, file_list_id):
         if not ID_RE.fullmatch(value):
             raise Rejected("Ids may only contain letters, digits, '-' and '_'")
@@ -549,6 +574,9 @@ def start(args):
     try:
         # The move gets exactly the files listed here, so a file arriving mid-run is left for the next one.
         files = list_files(listing, user)
+        if limit is not None:
+            # A batch takes the oldest files the filters picked, so the next run continues after it.
+            files = keep_oldest(files, limit)
         snapshot = "".join(f["path"] + "\n" for f in files if "skipped" not in f)
         argv += ["--files-from-raw", write_private_file(folder, "files.txt", snapshot, user)]
         if remote.get("managed"):

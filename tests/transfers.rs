@@ -31,6 +31,7 @@ fn january() -> TransferPlan {
         None,
         date("2025-01-01"),
         date("2025-01-31"),
+        None,
     )
     .unwrap()
 }
@@ -48,6 +49,7 @@ async fn record_run(server: &Server, plan: &TransferPlan, mode: &str, status: &s
         file_list_id: plan.file_list_id.clone(),
         date_from: plan.date_from,
         date_to: plan.date_to,
+        file_limit: plan.limit.map(|limit| limit as i32),
         status: status.to_owned(),
         exit_code: None,
         log_tail: None,
@@ -60,7 +62,8 @@ async fn record_run(server: &Server, plan: &TransferPlan, mode: &str, status: &s
 
 #[laravel::test]
 async fn plan_only_accepts_allowlisted_and_compatible_choices() {
-    let resolve = |source, remote, list, from, to| TransferPlan::resolve(&catalog(), source, remote, list, from, to);
+    let resolve =
+        |source, remote, list, from, to| TransferPlan::resolve(&catalog(), source, remote, list, from, to, None);
 
     assert!(resolve("panen", "gdrive", Some("sisa"), None, None).is_ok());
     assert!(resolve("lain", "gdrive", None, None, None).is_err());
@@ -493,4 +496,70 @@ async fn the_owner_decides_a_pending_move_on_the_transfers_page(app: Application
         .assert_inertia()
         .equals("pendingRequests.0.id", elsewhere.id)
         .missing("pendingRequests.1");
+}
+
+fn oldest(limit: u32) -> TransferPlan {
+    TransferPlan::resolve(
+        &catalog(),
+        "panen",
+        "gdrive",
+        None,
+        None,
+        date("2023-12-31"),
+        Some(limit),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_limit_is_sent_only_when_set_so_older_hosts_keep_working() {
+    assert_eq!(
+        january().start_command("move"),
+        "transfer start panen gdrive - 2025-01-01 2025-01-31 move"
+    );
+    assert_eq!(
+        oldest(500).start_command("dry-run"),
+        "transfer start panen gdrive - - 2023-12-31 dry-run 500"
+    );
+    assert_eq!(
+        oldest(500).filter_label(),
+        "file diubah (modtime) sampai 2023-12-31, maks. 500 file tertua (modtime)"
+    );
+
+    // Approvals requested before the limit existed still read back as "no limit".
+    let mut old_payload = serde_json::to_value(january()).unwrap();
+    old_payload.as_object_mut().unwrap().remove("limit");
+    let plan: TransferPlan = serde_json::from_value(old_payload).unwrap();
+    assert_eq!(plan, january());
+}
+
+#[laravel::test]
+async fn a_move_needs_a_dry_run_with_the_same_limit(_app: Application) {
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    record_run(&server, &oldest(5), "dry-run", "ok").await;
+
+    assert!(has_recent_dry_run(server.id, &oldest(5)).await.unwrap());
+    assert!(!has_recent_dry_run(server.id, &oldest(10)).await.unwrap());
+    let mut unlimited = oldest(5);
+    unlimited.limit = None;
+    assert!(!has_recent_dry_run(server.id, &unlimited).await.unwrap());
+}
+
+#[laravel::test]
+async fn a_limit_must_be_a_positive_number(app: Application) {
+    seed_rbac().await.unwrap();
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    let operator = create!(User::factory() { email: "operator@hermes.local" })
+        .await
+        .unwrap();
+    operator.assign_role("operator").await.unwrap();
+    let url = format!("/servers/{}/transfers", server.id);
+
+    for limit in [json!(0), json!(1_000_000), json!("banyak")] {
+        app.post(&url)
+            .acting_as(&operator)
+            .json(json!({ "source_id": "panen", "remote_id": "gdrive", "mode": "dry-run", "limit": limit }))
+            .await
+            .assert_invalid(&["limit"]);
+    }
 }

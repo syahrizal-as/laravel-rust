@@ -21,6 +21,10 @@ interface TransferPlan {
     file_list_id: string | null;
     date_from: string | null;
     date_to: string | null;
+    /** On a pending request's plan. */
+    limit?: number | null;
+    /** On a recorded run. */
+    file_limit?: number | null;
 }
 
 interface TransferRunItem extends TransferPlan {
@@ -105,13 +109,20 @@ function dayAfter(date: string): string {
     return next.toISOString().slice(0, 10);
 }
 
-function describeFilter(plan: TransferPlan): string {
+function describePicked(plan: TransferPlan): string {
     if (plan.file_list_id) return `daftar file ${plan.file_list_id}`;
     if (plan.date_from && plan.date_to) return `file diubah ${plan.date_from} s.d. ${plan.date_to}`;
     if (plan.date_from) return `file diubah sejak ${plan.date_from}`;
     if (plan.date_to) return `file diubah sampai ${plan.date_to}`;
     return 'semua file di folder';
 }
+
+function describeFilter(plan: TransferPlan): string {
+    const limit = plan.limit ?? plan.file_limit;
+    return limit ? `${describePicked(plan)}, maks. ${limit} file tertua` : describePicked(plan);
+}
+
+const MAX_LIMIT = 999_999;
 
 function StatusBadge({ status }: { status: string }) {
     return (
@@ -168,6 +179,9 @@ export default function ServerTransfers({
     const [fileListId, setFileListId] = useState('');
     const [dateFrom, setDateFrom] = useState('');
     const [dateTo, setDateTo] = useState('');
+    const [limit, setLimit] = useState('');
+    const limitNumber = /^[1-9][0-9]*$/.test(limit) && Number(limit) <= MAX_LIMIT ? Number(limit) : null;
+    const limitInvalid = limit !== '' && limitNumber === null;
     const [submitting, setSubmitting] = useState(false);
     const [confirmingMove, setConfirmingMove] = useState(false);
     const [deciding, setDeciding] = useState<{ id: number; decision: 'approve' | 'reject' } | null>(null);
@@ -291,7 +305,7 @@ export default function ServerTransfers({
     }, [hostError, source, accessBySource, checkSourceAccess]);
 
     const isRunning = transfer?.status === 'running';
-    const ready = Boolean(source && remote) && !hostError;
+    const ready = Boolean(source && remote) && !hostError && !limitInvalid;
     const logCleared = clearedRunId !== null && clearedRunId === transfer?.run_id;
 
     const refresh = useCallback(async () => {
@@ -347,7 +361,12 @@ export default function ServerTransfers({
                   ]
                       .filter(Boolean)
                       .join(' '),
-                  '# 2. pindahkan persis daftar itu',
+                  ...(limitNumber
+                      ? [`# 1b. urutkan ModTime dari yang tertua, ambil ${limitNumber} file pertama saja`]
+                      : []),
+                  limitNumber
+                      ? '# 2. pindahkan persis daftar yang sudah dipotong itu'
+                      : '# 2. pindahkan persis daftar itu',
                   `rclone move ${source.path} ${remote.target} --files-from-raw <daftar langkah 1> --use-json-log -v --stats=30s`,
               ].join('\n')
             : '-';
@@ -362,6 +381,7 @@ export default function ServerTransfers({
                 file_list_id: fileListId || null,
                 date_from: dateFrom || null,
                 date_to: dateTo || null,
+                limit: limitNumber,
                 mode,
                 confirm: mode === 'move',
             },
@@ -629,6 +649,28 @@ export default function ServerTransfers({
                             </p>
                         </div>
 
+                        <label className={LABEL}>
+                            Limit (jumlah file, kosongkan = semua)
+                            <input
+                                type="number"
+                                inputMode="numeric"
+                                min={1}
+                                max={MAX_LIMIT}
+                                step={1}
+                                placeholder="Semua file"
+                                className={FIELD}
+                                value={limit}
+                                onChange={(e) => setLimit(e.target.value.trim())}
+                            />
+                            <span className="mt-1 block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                {limitInvalid
+                                    ? `Isi angka bulat 1 sampai ${MAX_LIMIT.toLocaleString('id-ID')}, atau kosongkan.`
+                                    : limitNumber
+                                      ? `Hanya ${limitNumber.toLocaleString('id-ID')} file dengan modtime TERTUA dari hasil filter di atas yang dipindah. Jalankan lagi untuk batch berikutnya.`
+                                      : 'Kosong: semua file yang cocok filter dipindah sekaligus.'}
+                            </span>
+                        </label>
+
                         <div>
                             <div className={LABEL}>Pratinjau Perintah</div>
                             <pre className="mt-1.5 rounded-lg bg-slate-950 p-3 font-mono text-[11px] break-all whitespace-pre-wrap text-slate-200">
@@ -862,6 +904,7 @@ export default function ServerTransfers({
                                 file_list_id: fileListId || null,
                                 date_from: dateFrom || null,
                                 date_to: dateTo || null,
+                                limit: limitNumber,
                             })}
                             .
                         </p>

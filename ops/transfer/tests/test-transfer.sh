@@ -179,6 +179,51 @@ if [[ "$(id -u)" != 0 ]]; then
     echo "PASS [read-only subfolder found, writable again once fixed]"
 fi
 
+# Eleven files whose names run against their age, one in a subfolder, so only modtime can order them.
+use_aged_files() {
+    use_case "$1"
+    rm -rf "${SRC:?}"/*
+    mkdir -p "$SRC/sub"
+    for day in $(seq 1 11); do
+        local name
+        name="$(printf 'n%02d.txt' $((12 - day)))"
+        [[ "$day" == 1 ]] && name="sub/$name"
+        echo "$day" > "$SRC/$name"
+        touch -d "2023-01-$(printf '%02d' "$day") 12:00" "$SRC/$name"
+    done
+}
+remaining() { (cd "$SRC" && find . -type f | sed 's|^\./||' | sort | tr '\n' ' '); }
+
+use_aged_files limit_batches
+reply="$(transfer start docs drive - - - dry-run 5)"
+wait_for ok
+paths="$(field files <<<"$reply" | python3 -I -c 'import json,sys; print(" ".join(f["path"] for f in json.load(sys.stdin)))')"
+[[ "$paths" == "sub/n11.txt n10.txt n09.txt n08.txt n07.txt" ]] || fail "a dry-run with a limit lists the 5 oldest: $paths"
+[[ "$(remaining)" == "n01.txt n02.txt n03.txt n04.txt n05.txt n06.txt n07.txt n08.txt n09.txt n10.txt sub/n11.txt " ]] \
+    || fail "the dry-run must not move anything: $(remaining)"
+transfer start docs drive - - - move 5 >/dev/null
+wait_for ok
+[[ "$(remaining)" == "n01.txt n02.txt n03.txt n04.txt n05.txt n06.txt " ]] || fail "only the 5 oldest may move: $(remaining)"
+transfer start docs drive - - - move 5 >/dev/null
+wait_for ok
+[[ "$(remaining)" == "n01.txt " ]] || fail "the second batch takes the next 5 oldest: $(remaining)"
+[[ "$(cd "$DST" && find . -type f | wc -l | tr -d ' ')" == 10 ]] || fail "both batches must arrive"
+echo "PASS [limit moves the oldest files first, batch after batch]"
+
+use_aged_files limit_with_dates
+transfer start docs drive - 2023-01-04 2023-01-10 move 3 >/dev/null
+wait_for ok
+[[ "$(remaining)" == "n01.txt n02.txt n03.txt n04.txt n05.txt n09.txt n10.txt sub/n11.txt " ]] \
+    || fail "the limit takes the oldest of the files in the date range: $(remaining)"
+echo "PASS [limit applies after the date range]"
+
+for bad in 0 abc 1234567; do
+    rc=0
+    out="$(transfer start docs drive - - - dry-run "$bad")" || rc=$?
+    [[ "$rc" -eq 2 && "$out" == *"Limit must be a whole number"* ]] || fail "limit '$bad' must be rejected: rc=$rc $out"
+done
+echo "PASS [invalid limits rejected]"
+
 use_case event_paging
 rc=0
 transfer files "$(field run_id <<<"$reply")" -1 >/dev/null || rc=$?
