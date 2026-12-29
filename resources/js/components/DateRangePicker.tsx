@@ -9,7 +9,14 @@ interface DateRangePickerProps {
 
 const WEEKDAYS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
 const NAV_BUTTON =
-    'rounded-md px-2 py-1 text-sm text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800';
+    'rounded-md px-2 py-1 text-sm text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-30 dark:text-slate-300 dark:hover:bg-slate-800';
+const MONTH_SELECT =
+    'rounded-md border border-slate-300 bg-white px-2 py-1 text-sm font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white';
+const MONTHS = Array.from({ length: 12 }, (_, i) =>
+    new Date(2000, i, 1).toLocaleDateString('id-ID', { month: 'long' }),
+);
+// How far back the year list reaches; a year already chosen further back is still listed.
+const YEARS_BACK = 20;
 
 function toIso(date: Date): string {
     const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -98,6 +105,17 @@ export function DateRangePicker({ from, to, disabled = false, onChange }: DateRa
     };
 
     const moveMonth = (offset: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + offset, 1));
+    const showMonth = (year: number, monthIndex: number) => {
+        const now = new Date();
+        // Days after today cannot be picked, so a month past the current one would be empty.
+        const latest = year > now.getFullYear() || (year === now.getFullYear() && monthIndex > now.getMonth());
+        setMonth(latest ? new Date(now.getFullYear(), now.getMonth(), 1) : new Date(year, monthIndex, 1));
+    };
+    const pickWholeMonth = () => {
+        const first = toIso(month);
+        const last = toIso(new Date(month.getFullYear(), month.getMonth() + 1, 0));
+        apply(first, last < toIso(new Date()) ? last : toIso(new Date()));
+    };
 
     const ends = pendingStart ? [pendingStart, hovered ?? pendingStart].sort() : [from, to];
     const [start, end] = ends;
@@ -105,6 +123,10 @@ export function DateRangePicker({ from, to, disabled = false, onChange }: DateRa
     const isInside = (day: string) => Boolean(start || end) && (!start || day >= start) && (!end || day <= end);
     const today = toIso(new Date());
     const hasValue = Boolean(from || to);
+    const thisYear = new Date().getFullYear();
+    const thisMonth = new Date().getMonth();
+    const firstYear = Math.min(thisYear - YEARS_BACK, month.getFullYear());
+    const years = Array.from({ length: thisYear - firstYear + 1 }, (_, i) => thisYear - i);
 
     return (
         <div ref={rootRef} className="relative mt-1.5">
@@ -185,14 +207,42 @@ export function DateRangePicker({ from, to, disabled = false, onChange }: DateRa
                                 ‹
                             </button>
                         </div>
-                        <div className="text-sm font-semibold text-slate-900 dark:text-white" aria-live="polite">
-                            {month.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })}
+                        <div className="flex items-center gap-1.5" aria-live="polite">
+                            <select
+                                aria-label="Pilih bulan"
+                                value={month.getMonth()}
+                                onChange={(e) => showMonth(month.getFullYear(), Number(e.target.value))}
+                                className={MONTH_SELECT}
+                            >
+                                {MONTHS.map((name, index) => (
+                                    <option
+                                        key={name}
+                                        value={index}
+                                        disabled={month.getFullYear() === thisYear && index > thisMonth}
+                                    >
+                                        {name}
+                                    </option>
+                                ))}
+                            </select>
+                            <select
+                                aria-label="Pilih tahun"
+                                value={month.getFullYear()}
+                                onChange={(e) => showMonth(Number(e.target.value), month.getMonth())}
+                                className={MONTH_SELECT}
+                            >
+                                {years.map((year) => (
+                                    <option key={year} value={year}>
+                                        {year}
+                                    </option>
+                                ))}
+                            </select>
                         </div>
                         <div>
                             <button
                                 type="button"
                                 aria-label="Bulan berikutnya"
                                 className={NAV_BUTTON}
+                                disabled={month.getFullYear() === thisYear && month.getMonth() >= thisMonth}
                                 onClick={() => moveMonth(1)}
                             >
                                 ›
@@ -201,7 +251,8 @@ export function DateRangePicker({ from, to, disabled = false, onChange }: DateRa
                                 type="button"
                                 aria-label="Tahun berikutnya"
                                 className={NAV_BUTTON}
-                                onClick={() => moveMonth(12)}
+                                disabled={month.getFullYear() >= thisYear}
+                                onClick={() => showMonth(month.getFullYear() + 1, month.getMonth())}
                             >
                                 »
                             </button>
@@ -245,11 +296,20 @@ export function DateRangePicker({ from, to, disabled = false, onChange }: DateRa
                         })}
                     </div>
 
-                    <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        {pendingStart
-                            ? `Mulai ${formatDay(pendingStart)}. Sekarang pilih tanggal akhir.`
-                            : 'Pilih tanggal awal, lalu tanggal akhir.'}
-                    </p>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {pendingStart
+                                ? `Mulai ${formatDay(pendingStart)}. Sekarang pilih tanggal akhir.`
+                                : 'Pilih tanggal awal, lalu tanggal akhir.'}
+                        </p>
+                        <button
+                            type="button"
+                            onClick={pickWholeMonth}
+                            className="rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                            Pilih seluruh {month.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })}
+                        </button>
+                    </div>
                 </div>
             )}
         </div>
