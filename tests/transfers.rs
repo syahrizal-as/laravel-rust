@@ -1,8 +1,8 @@
 use app::actions::seed_rbac;
 use app::models::{ChangeRequest, Server, TransferFile, TransferRun, User};
 use app::transfers::{
-    FileEventPage, HostTransfer, ListedFile, SourceAccess, TransferCatalog, TransferPlan, apply_file_events,
-    has_recent_dry_run, parse_helper_reply, record_listed_files, record_outcome,
+    CHANGE_REQUEST_KIND, FileEventPage, HostTransfer, ListedFile, SourceAccess, TransferCatalog, TransferPlan,
+    apply_file_events, has_recent_dry_run, parse_helper_reply, record_listed_files, record_outcome,
 };
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -429,4 +429,68 @@ async fn source_access_needs_transfer_permission(app: Application) {
 
     app.get(&url).await.assert_redirect_to("/login");
     app.get(&url).acting_as(&viewer).await.assert_status(403);
+}
+
+async fn request_move(server: &Server, requester: &User, ip: &str) -> ChangeRequest {
+    create!(ChangeRequest {
+        kind: CHANGE_REQUEST_KIND,
+        server_id: server.id,
+        requested_by: Some(requester.id),
+        requester_ip: ip,
+        payload: serde_json::to_value(january()).unwrap(),
+        status: "pending",
+        nonce: format!("nonce-{ip}"),
+        expires_at: laravel::time::Timestamp::from(laravel::now() + laravel::time::SignedDuration::from_secs(900)),
+        telegram_message_id: None,
+        decided_by_telegram: None,
+        decided_at: None,
+        applied_at: None,
+        result: None,
+    })
+    .await
+    .unwrap()
+}
+
+#[laravel::test]
+async fn the_owner_decides_a_pending_move_on_the_transfers_page(app: Application) {
+    seed_rbac().await.unwrap();
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    let owner = create!(User::factory() { email: "owner@hermes.local" }).await.unwrap();
+    owner.assign_role("owner").await.unwrap();
+    let operator = create!(User::factory() { email: "operator@hermes.local", name: "Operator Ciputat" })
+        .await
+        .unwrap();
+    operator.assign_role("operator").await.unwrap();
+    let here = request_move(&server, &operator, "127.0.0.1").await;
+    let elsewhere = request_move(&server, &operator, "203.0.113.7").await;
+    let url = format!("/servers/{}/transfers", server.id);
+
+    let page = app.get(&url).acting_as(&owner).await;
+    let props = page.assert_ok().assert_inertia();
+    props
+        .equals("pendingRequests.0.id", elsewhere.id)
+        .equals("pendingRequests.0.can_decide", false)
+        .equals("pendingRequests.1.id", here.id)
+        .equals("pendingRequests.1.can_decide", true)
+        .equals("pendingRequests.1.requested_by", "Operator Ciputat")
+        .missing("pendingRequests.1.nonce");
+    app.get(&url)
+        .acting_as(&operator)
+        .await
+        .assert_inertia()
+        .equals("pendingRequests.1.can_decide", false);
+
+    app.post(format!("/access/change-requests/{}/reject", here.id))
+        .acting_as(&owner)
+        .from(&url)
+        .await
+        .assert_redirect_back();
+    let here = ChangeRequest::find(here.id).await.unwrap().unwrap();
+    assert_eq!(here.status, "rejected");
+    app.get(&url)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("pendingRequests.0.id", elsewhere.id)
+        .missing("pendingRequests.1");
 }
