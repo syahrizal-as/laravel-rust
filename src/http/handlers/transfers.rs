@@ -13,8 +13,8 @@ use crate::models::{AuditLog, ChangeRequest, Server, TransferRun, User};
 use crate::notifications;
 use crate::ops::run_readonly_shell;
 use crate::transfers::{
-    CHANGE_REQUEST_KIND, HostTransfer, TransferCatalog, TransferPlan, has_recent_dry_run, list_catalog, start_transfer,
-    stop_transfer, sync_transfers,
+    CHANGE_REQUEST_KIND, HostTransfer, TransferCatalog, TransferPlan, fresh_source_access, has_recent_dry_run,
+    list_catalog, start_transfer, stop_transfer, sync_transfers,
 };
 
 #[laravel::input]
@@ -424,6 +424,14 @@ pub async fn store(
         }
         if !has_recent_dry_run(server.id, &plan).await? {
             invalid!(mode => "Jalankan Dry-Run dengan pilihan yang sama sampai sukses dulu (berlaku 24 jam).");
+        }
+        match fresh_source_access(&server, &plan.source_id).await? {
+            Ok(access) => {
+                if let Some(blocker) = access.move_blocker() {
+                    invalid!(mode => blocker);
+                }
+            }
+            Err(err) => invalid!(source_id => err),
         }
         request_move_approval(&server, &user, &plan, requester_ip).await?;
         session.flash(

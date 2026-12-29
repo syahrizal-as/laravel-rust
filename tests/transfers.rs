@@ -1,8 +1,8 @@
 use app::actions::seed_rbac;
 use app::models::{ChangeRequest, Server, TransferFile, TransferRun, User};
 use app::transfers::{
-    CHANGE_REQUEST_KIND, FileEventPage, HostTransfer, ListedFile, TransferCatalog, TransferPlan, apply_file_events,
-    has_recent_dry_run, parse_helper_reply, record_listed_files, record_outcome,
+    CHANGE_REQUEST_KIND, FileEventPage, HostTransfer, ListedFile, SourceAccess, TransferCatalog, TransferPlan,
+    apply_file_events, has_recent_dry_run, parse_helper_reply, record_listed_files, record_outcome,
 };
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -394,6 +394,41 @@ async fn run_file_log_is_listed_failures_first_for_the_runs_server_only(app: App
         .equals(&format!("fileCounts.{}.pending", run.id), 2)
         .equals(&format!("fileCounts.{}.failed", run.id), 1)
         .equals(&format!("fileCounts.{}.skipped", run.id), 1);
+}
+
+#[test]
+fn a_move_is_blocked_until_the_run_as_user_may_delete_from_the_source() {
+    let blocked: SourceAccess = parse_helper_reply(
+        r#"{"ok": true, "id": "pemanen", "writable": false, "run_as": "www-data", "path": "/var/www/panen/pemanen_images",
+            "complete": true, "blocked_path": "/var/www/panen/pemanen_images", "owner": "root", "group": "root", "mode": "755",
+            "fix": "chown -R www-data:www-data /var/www/panen/pemanen_images", "reason": "..."}"#,
+    )
+    .unwrap();
+    let blocker = blocked.move_blocker().unwrap();
+    assert!(blocker.contains("/var/www/panen/pemanen_images dimiliki root:root, bukan www-data"));
+    assert!(blocker.contains("Jalankan dulu di server: chown -R www-data:www-data /var/www/panen/pemanen_images"));
+
+    let writable: SourceAccess = parse_helper_reply(
+        r#"{"ok": true, "id": "pemanen", "writable": true, "run_as": "www-data", "path": "/var/www/panen/pemanen_images", "complete": true}"#,
+    )
+    .unwrap();
+    assert_eq!(writable.move_blocker(), None);
+
+    let missing_user =
+        parse_helper_reply::<SourceAccess>(r#"{"ok": false, "error": "run_as user does not exist: www-dat"}"#);
+    assert_eq!(missing_user.unwrap_err(), "run_as user does not exist: www-dat");
+}
+
+#[laravel::test]
+async fn source_access_needs_transfer_permission(app: Application) {
+    seed_rbac().await.unwrap();
+    let server = create!(Server::factory() { label: "Ciputat" }).await.unwrap();
+    let viewer = create!(User::factory() { email: "viewer@hermes.local" }).await.unwrap();
+    viewer.assign_role("viewer").await.unwrap();
+    let url = format!("/servers/{}/transfers/sources/panen", server.id);
+
+    app.get(&url).await.assert_redirect_to("/login");
+    app.get(&url).acting_as(&viewer).await.assert_status(403);
 }
 
 async fn request_move(server: &Server, requester: &User, ip: &str) -> ChangeRequest {

@@ -9,15 +9,19 @@ accepted below one of its source_roots.
 
 import datetime
 import fcntl
+import grp
 import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 ALLOWLIST_FILE = os.environ.get("JAGA_TRANSFER_ALLOWLIST", "/etc/jagaserver/transfer-allowlist.json")
 STATE_DIR = os.environ.get("JAGA_TRANSFER_STATE_DIR", "/var/lib/jagaserver/transfer")
@@ -31,6 +35,8 @@ CHECK_TIMEOUT_SECS = 45
 # Stays well inside JagaServer's 125s wait for the start command.
 LIST_TIMEOUT_SECS = 90
 EVENTS_PAGE_SIZE = 2000
+# Also run before every move, so it must leave the start command time for the listing.
+PERMISSION_CHECK_SECS = 15
 
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 REMOTE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*:[^\x00-\x1f]*")
@@ -39,7 +45,7 @@ CREDENTIAL_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
 USAGE = (
     "Usage: sentinel-transfer {list|status|stop"
     "|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move>|files <run-id> <offset>"
-    "|source-save|source-delete <id>|remote-save|remote-delete <id>|remote-check <id>}"
+    "|source-save|source-delete <id>|remote-save|remote-delete <id>|remote-check <id>|check-permissions <source>}"
 )
 
 
@@ -199,13 +205,26 @@ def find_rclone(cfg):
     return rclone
 
 
-def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, mode):
+def find_source(cfg, source_id):
     source = find_entry(cfg, "sources", source_id)
-    remote = find_entry(cfg, "remotes", remote_id)
-
     path = source["path"]
     if not os.path.isabs(path) or os.path.normpath(path) == "/" or not os.path.isdir(path):
         raise Rejected(f"Source folder is invalid or missing: {path}")
+    return source
+
+
+def source_user(source):
+    """The account rclone runs as for this source, never root."""
+    if not source.get("run_as"):
+        raise Rejected(f"Source {source['id']} has no run_as user in the allowlist")
+    return look_up_user(source["run_as"])
+
+
+def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, mode):
+    source = find_source(cfg, source_id)
+    remote = find_entry(cfg, "remotes", remote_id)
+
+    path = source["path"]
     if source.get("remotes") and remote_id not in source["remotes"]:
         raise Rejected(f"Remote {remote_id} is not allowed for source {source_id}")
     if not REMOTE_RE.fullmatch(remote["target"]):
@@ -238,7 +257,7 @@ def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, m
     argv += ["--use-json-log", "-v", "--stats=30s"]
     if mode == "dry-run":
         argv.append("--dry-run")
-    return listing, argv, source.get("run_as"), remote
+    return listing, argv, source, remote
 
 
 def look_up_user(name):
@@ -290,6 +309,98 @@ def drop_privileges_to(user):
             os.setuid(user.pw_uid)
 
     return apply
+
+
+def find_blocked_folder(path):
+    """The first folder below `path` whose files this process could not delete, with the reason.
+
+    rclone move deletes each source file after copying it, which needs write access to the
+    folder holding the file, not to the file itself. The top folder is tried for real, since
+    os.access can be wrong under ACLs and network filesystems; subfolders holding files are
+    checked with os.access to stay fast on big trees.
+    """
+    try:
+        fd, probe = tempfile.mkstemp(prefix=".jaga-write-check-", dir=path)
+        os.close(fd)
+        os.unlink(probe)
+    except OSError as exc:
+        return path, exc.strerror, True
+    deadline = time.monotonic() + PERMISSION_CHECK_SECS - 3
+    for folder, _, names in os.walk(path):
+        if time.monotonic() > deadline:
+            return None, None, False
+        if not names or folder == path:
+            continue
+        if not os.access(folder, os.W_OK | os.X_OK):
+            return folder, "Permission denied", True
+        info = os.stat(folder)
+        # In a sticky folder (like /tmp) only a file's owner, or the folder's, may delete it.
+        if info.st_mode & stat.S_ISVTX and info.st_uid != os.geteuid():
+            for name in names:
+                if os.lstat(os.path.join(folder, name)).st_uid != os.geteuid():
+                    return folder, "Sticky folder holds files of another user", True
+    return None, None, True
+
+
+def check_writable(source, user):
+    """Run find_blocked_folder as the run_as user, dropped exactly as the move itself is."""
+    path = source["path"]
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        try:
+            signal.alarm(PERMISSION_CHECK_SECS)
+            drop_privileges_to(user)()
+            blocked, why, complete = find_blocked_folder(path)
+            found = {"blocked": blocked, "why": why, "complete": complete}
+        except BaseException as exc:
+            found = {"error": f"{type(exc).__name__}: {exc}"}
+        os.write(write_fd, json.dumps(found).encode())
+        os._exit(0)
+    os.close(write_fd)
+    with os.fdopen(read_fd) as f:
+        raw = f.read()
+    os.waitpid(pid, 0)
+    if not raw:
+        raise Rejected(f"Permission check did not finish within {PERMISSION_CHECK_SECS}s")
+    found = json.loads(raw)
+    if "error" in found:
+        raise Rejected("Permission check failed: " + found["error"])
+
+    result = {"writable": found["blocked"] is None, "run_as": user.pw_name, "path": path, "complete": found["complete"]}
+    if found["blocked"] is None:
+        return result
+    info = os.stat(found["blocked"])
+    owner = name_of(pwd.getpwuid, info.st_uid, "pw_name")
+    group = name_of(grp.getgrgid, info.st_gid, "gr_name")
+    run_as_group = name_of(grp.getgrgid, user.pw_gid, "gr_name")
+    fix = f"chown -R {shlex.quote(user.pw_name)}:{shlex.quote(run_as_group)} {shlex.quote(path)}"
+    return {
+        **result,
+        "blocked_path": found["blocked"],
+        "owner": owner,
+        "group": group,
+        "mode": oct(stat.S_IMODE(info.st_mode))[2:],
+        "fix": fix,
+        "reason": (
+            f"{found['blocked']} is owned by {owner}:{group} (mode {oct(stat.S_IMODE(info.st_mode))[2:]}) "
+            f"and {user.pw_name} cannot write to it ({found['why']}): files can be copied but not deleted "
+            f"after the move. Run on the server: {fix}"
+        ),
+    }
+
+
+def name_of(lookup, number, attr):
+    try:
+        return getattr(lookup(number), attr)
+    except KeyError:
+        return str(number)
+
+
+def check_permissions(source_id):
+    source = find_source(load_allowlist(), source_id)
+    reply({"ok": True, "id": source_id, **check_writable(source, source_user(source))})
 
 
 def list_files(listing, user):
@@ -419,12 +530,15 @@ def start(args):
         if not ID_RE.fullmatch(value):
             raise Rejected("Ids may only contain letters, digits, '-' and '_'")
 
-    listing, argv, run_as, remote = build_command(
+    listing, argv, source, remote = build_command(
         load_allowlist(), source_id, remote_id, file_list_id, parse_date(raw_from), parse_date(raw_to), mode
     )
-    if not run_as:
-        raise Rejected(f"Source {source_id} has no run_as user in the allowlist")
-    user = look_up_user(run_as)
+    user = source_user(source)
+    if mode == "move":
+        # Refused up front: otherwise every file is copied and the run still fails on deleting them.
+        access = check_writable(source, user)
+        if not access["writable"]:
+            raise Rejected(access["reason"])
 
     lock = try_lock()
     if lock is None:
@@ -664,6 +778,7 @@ def main():
         "source-delete": lambda entry_id: delete_managed("sources", entry_id),
         "remote-delete": lambda entry_id: delete_managed("remotes", entry_id),
         "remote-check": check_remote,
+        "check-permissions": check_permissions,
     }
     if action == "start":
         start(args)

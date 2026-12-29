@@ -53,6 +53,20 @@ interface PendingMove {
 
 const POLL_INTERVAL_MS = 4000;
 
+interface SourceAccess {
+    writable: boolean;
+    run_as: string;
+    path: string;
+    blocked_path?: string | null;
+    owner?: string | null;
+    fix?: string | null;
+}
+
+type SourceAccessCheck =
+    | { state: 'checking' }
+    | { state: 'done'; access: SourceAccess; blocker: string | null }
+    | { state: 'error'; error: string };
+
 const STATUS_LABELS: Record<string, string> = {
     idle: 'Idle',
     running: 'Berjalan',
@@ -242,6 +256,38 @@ export default function ServerTransfers({
     const remotes = catalog.remotes.filter((r) => !source?.remotes.length || source.remotes.includes(r.id));
     const remote = remotes.find((r) => r.id === remoteId) ?? remotes[0];
     const fileList = catalog.file_lists.find((l) => l.id === fileListId);
+
+    const [accessBySource, setAccessBySource] = useState<Record<string, SourceAccessCheck>>({});
+    const sourceAccess = source ? accessBySource[source.id] : undefined;
+    const moveBlocked = sourceAccess?.state === 'done' && sourceAccess.blocker !== null;
+
+    const checkSourceAccess = useCallback(
+        async (id: string, refresh = false) => {
+            setAccessBySource((prev) => ({ ...prev, [id]: { state: 'checking' } }));
+            let check: SourceAccessCheck;
+            try {
+                const res = await fetch(`${baseUrl}/sources/${encodeURIComponent(id)}${refresh ? '?refresh=1' : ''}`, {
+                    headers: { Accept: 'application/json' },
+                });
+                if (!res.ok)
+                    throw new Error(res.status === 429 ? 'Terlalu sering, coba lagi sebentar.' : `HTTP ${res.status}`);
+                const body: { access?: SourceAccess; blocker?: string | null; error?: string } = await res.json();
+                check = body.access
+                    ? { state: 'done', access: body.access, blocker: body.blocker ?? null }
+                    : { state: 'error', error: body.error ?? 'Balasan tidak dikenal.' };
+            } catch (err) {
+                check = { state: 'error', error: err instanceof Error ? err.message : String(err) };
+            }
+            setAccessBySource((prev) => ({ ...prev, [id]: check }));
+        },
+        [baseUrl],
+    );
+
+    // Once per source per visit; the server also caches the answer, so re-renders never reach SSH.
+    useEffect(() => {
+        if (hostError || !source || accessBySource[source.id]) return;
+        void checkSourceAccess(source.id);
+    }, [hostError, source, accessBySource, checkSourceAccess]);
 
     const isRunning = transfer?.status === 'running';
     const ready = Boolean(source && remote) && !hostError;
@@ -456,6 +502,51 @@ export default function ServerTransfers({
                     </div>
                 )}
 
+                {source && sourceAccess?.state === 'done' && sourceAccess.blocker && (
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-800 dark:text-rose-200">
+                        <div className="font-semibold">
+                            ⚠️ Folder sumber ini dimiliki{' '}
+                            <span className="font-mono">{sourceAccess.access.owner ?? 'user lain'}</span>, bukan{' '}
+                            <span className="font-mono">{sourceAccess.access.run_as}</span>. File BISA disalin tapi
+                            TIDAK BISA dihapus setelah pindah.
+                        </div>
+                        <p className="mt-1 break-words">
+                            Folder yang bermasalah:{' '}
+                            <span className="font-mono">
+                                {sourceAccess.access.blocked_path ?? sourceAccess.access.path}
+                            </span>
+                            . Jalankan dulu di server sebelum memakai Start Move:
+                        </p>
+                        <pre className="mt-1.5 rounded-lg bg-slate-950 p-2 font-mono text-[11px] break-all whitespace-pre-wrap text-slate-200">
+                            {sourceAccess.access.fix}
+                        </pre>
+                        <p className="mt-1.5">
+                            Start Move dinonaktifkan sampai ini beres. Dry-Run tetap bisa dijalankan.
+                        </p>
+                        <button
+                            type="button"
+                            onClick={() => void checkSourceAccess(source.id, true)}
+                            className="mt-2 rounded border border-rose-500/40 px-2.5 py-1 font-medium hover:bg-rose-500/10"
+                        >
+                            Cek ulang izin folder
+                        </button>
+                    </div>
+                )}
+
+                {source && sourceAccess?.state === 'error' && (
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200">
+                        <div className="font-semibold">Izin folder sumber belum bisa dicek</div>
+                        <p className="mt-1 font-mono break-words">{sourceAccess.error}</p>
+                        <button
+                            type="button"
+                            onClick={() => void checkSourceAccess(source.id, true)}
+                            className="mt-2 rounded border border-amber-500/40 px-2.5 py-1 font-medium hover:bg-amber-500/10"
+                        >
+                            Cek ulang
+                        </button>
+                    </div>
+                )}
+
                 <div className="grid items-start gap-6 lg:grid-cols-2">
                     <section className={`${CARD} min-w-0 space-y-4 p-5`}>
                         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Kontrol Rclone</h2>
@@ -547,7 +638,8 @@ export default function ServerTransfers({
                             </button>
                             <button
                                 type="button"
-                                disabled={!ready || submitting || isRunning}
+                                disabled={!ready || submitting || isRunning || moveBlocked}
+                                title={moveBlocked ? 'Folder sumber belum bisa dihapus oleh user rclone' : undefined}
                                 onClick={() => setConfirmingMove(true)}
                                 className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
                             >
@@ -774,7 +866,7 @@ export default function ServerTransfers({
                             </button>
                             <button
                                 type="button"
-                                disabled={submitting}
+                                disabled={submitting || moveBlocked}
                                 onClick={() => submit('move')}
                                 className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                             >
