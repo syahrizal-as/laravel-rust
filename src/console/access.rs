@@ -489,17 +489,11 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
                         continue;
                     }
 
-                    let parts: Vec<&str> = data.splitn(3, ':').collect();
-                    if parts.len() != 3 {
+                    let Some((cr_id, token, decision)) = notifications::parse_approval_callback(data) else {
                         let _ = notifications::answer_callback_query(&bot_token, cq_id, "Callback tidak valid.", true)
                             .await;
                         continue;
-                    }
-                    let Ok(cr_id) = parts[0].parse::<i64>() else {
-                        continue;
                     };
-                    let nonce = parts[1];
-                    let decision = parts[2];
 
                     let Some(mut cr) = ChangeRequest::find(cr_id).await? else {
                         let _ =
@@ -508,7 +502,12 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
                         continue;
                     };
 
-                    if cr.nonce != nonce || cr.status != "pending" {
+                    if !notifications::callback_token_matches(&cr.nonce, token) {
+                        let _ = notifications::answer_callback_query(&bot_token, cq_id, "Callback tidak valid.", true)
+                            .await;
+                        continue;
+                    }
+                    if cr.status != "pending" {
                         let _ = notifications::answer_callback_query(
                             &bot_token,
                             cq_id,
@@ -531,7 +530,7 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
                         continue;
                     }
 
-                    if decision == "reject" {
+                    if decision == notifications::ApprovalDecision::Reject {
                         update!(cr {
                             status: "rejected",
                             decided_by_telegram: Some(tg_user_id),
@@ -560,7 +559,7 @@ async fn access_telegram_poll_command(console: &mut Console) -> laravel::Result<
                             Some(cr.requester_ip.clone()),
                         )
                         .await?;
-                    } else if decision == "approve" {
+                    } else {
                         update!(cr {
                             status: "approved",
                             decided_by_telegram: Some(tg_user_id),

@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::models::{Alert, NotificationDelivery, Server};
+use crate::models::{Alert, ChangeRequest, NotificationDelivery, Server};
 use crate::sanitization::sanitize_probe_text;
 
 pub fn build_delivery_key(alert: &Alert, event_type: &str) -> String {
@@ -216,11 +216,78 @@ pub async fn telegram_owner_ids() -> Vec<i64> {
         .collect()
 }
 
+/// Telegram refuses a button whose `callback_data` is over 64 bytes (`BUTTON_DATA_INVALID`).
+pub const CALLBACK_DATA_MAX_BYTES: usize = 64;
+/// How much of the stored nonce a button carries; the poller matches it against the full nonce.
+const CALLBACK_TOKEN_LEN: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Approve,
+    Reject,
+}
+
+/// `<id>:<first 16 nonce chars>:<a|r>`, at most 38 bytes for any id and nonce.
+pub fn approval_callback_data(request_id: i64, nonce: &str, decision: ApprovalDecision) -> String {
+    let token = nonce.get(..CALLBACK_TOKEN_LEN).unwrap_or(nonce);
+    let action = match decision {
+        ApprovalDecision::Approve => "a",
+        ApprovalDecision::Reject => "r",
+    };
+    format!("{request_id}:{token}:{action}")
+}
+
+/// Reads a button press back. Buttons sent before the short form (`approve` / `reject` with the
+/// whole nonce) are still understood.
+pub fn parse_approval_callback(data: &str) -> Option<(i64, &str, ApprovalDecision)> {
+    let mut parts = data.splitn(3, ':');
+    let request_id = parts.next()?.parse().ok()?;
+    let token = parts.next()?;
+    let decision = match parts.next()? {
+        "a" | "approve" => ApprovalDecision::Approve,
+        "r" | "reject" => ApprovalDecision::Reject,
+        _ => return None,
+    };
+    Some((request_id, token, decision))
+}
+
+/// Whether a button's token belongs to this request's nonce.
+pub fn callback_token_matches(nonce: &str, token: &str) -> bool {
+    !token.is_empty() && token.len() >= CALLBACK_TOKEN_LEN.min(nonce.len()) && nonce.starts_with(token)
+}
+
+/// Sends the approval prompt for `cr` and records its message, so the poller can edit it later.
+/// Returns why Telegram did not get it, so the requester can be told instead of left waiting.
+pub async fn request_owner_approval(cr: &mut ChangeRequest, prompt: &str) -> laravel::Result<Option<String>> {
+    match send_approval_prompt(prompt, cr.id, &cr.nonce).await {
+        Ok(msg_id) => {
+            update!(cr {
+                telegram_message_id: Some(msg_id),
+            })
+            .await?;
+            Ok(None)
+        }
+        Err(err) => {
+            tracing::warn!(change_request_id = cr.id, kind = %cr.kind, error = %err, "Failed sending Telegram approval prompt");
+            Ok(Some(err))
+        }
+    }
+}
+
+/// The flash for a request whose Telegram prompt failed.
+pub fn approval_not_sent_notice(request_id: i64, err: &str) -> String {
+    format!(
+        "Permintaan #{request_id} dibuat, tetapi notifikasi Telegram GAGAL terkirim ({err}). Owner belum tahu: putuskan dari dashboard (Access Control, dari IP yang sama dengan peminta) atau perbaiki pengaturan Telegram."
+    )
+}
+
 pub async fn send_approval_prompt(text: &str, request_id: i64, nonce: &str) -> Result<i64, String> {
     let (bot_token, chat_id) = resolve_telegram_config().await;
     if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
         return Err("TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum diisi.".to_owned());
     }
+    // Errors reach the requester's screen, and a client error can quote the URL holding the token.
+    let redact = |err: String| err.replace(bot_token.trim(), "<bot-token>");
 
     let url = format!("https://api.telegram.org/bot{bot_token}/sendMessage");
     let response = client::post(&url)
@@ -230,19 +297,19 @@ pub async fn send_approval_prompt(text: &str, request_id: i64, nonce: &str) -> R
             "disable_web_page_preview": true,
             "reply_markup": {
                 "inline_keyboard": [[
-                    { "text": "✅ Approve", "callback_data": format!("{request_id}:{nonce}:approve") },
-                    { "text": "❌ Reject", "callback_data": format!("{request_id}:{nonce}:reject") }
+                    { "text": "✅ Approve", "callback_data": approval_callback_data(request_id, nonce, ApprovalDecision::Approve) },
+                    { "text": "❌ Reject", "callback_data": approval_callback_data(request_id, nonce, ApprovalDecision::Reject) }
                 ]]
             }
         }))
         .timeout(10.seconds())
         .await
-        .map_err(|e| format!("Gagal menghubungi Telegram API: {e}"))?;
+        .map_err(|e| redact(format!("Gagal menghubungi Telegram API: {e}")))?;
 
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        let body = response.text();
-        return Err(format!("Telegram API mengembalikan HTTP {status}: {body}"));
+        let body = sanitize_probe_text(&response.text(), 300, 3);
+        return Err(redact(format!("Telegram API mengembalikan HTTP {status}: {body}")));
     }
 
     let body: serde_json::Value = response

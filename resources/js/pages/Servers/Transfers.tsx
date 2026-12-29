@@ -49,6 +49,7 @@ interface PendingMove {
     expires_at: string;
     requested_by: string;
     can_decide: boolean;
+    telegram_sent: boolean;
 }
 
 const POLL_INTERVAL_MS = 4000;
@@ -443,11 +444,19 @@ export default function ServerTransfers({
                                         {describeFilter(req.payload)}) · diminta {req.requested_by} · berlaku sampai{' '}
                                         {formatWib(req.expires_at)}
                                     </div>
-                                    {!req.can_decide ? (
-                                        <p className="text-amber-700/80 dark:text-amber-200/70">
-                                            Putuskan lewat Telegram. Di sini hanya owner dari IP yang sama dengan
-                                            peminta yang bisa approve.
+                                    {!req.telegram_sent && (
+                                        <p className="font-medium text-rose-700 dark:text-rose-300">
+                                            Notifikasi Telegram GAGAL terkirim, owner belum diberi tahu. Putuskan dari
+                                            sini atau Access Control (dari IP yang sama dengan peminta).
                                         </p>
+                                    )}
+                                    {!req.can_decide ? (
+                                        req.telegram_sent && (
+                                            <p className="text-amber-700/80 dark:text-amber-200/70">
+                                                Putuskan lewat Telegram. Di sini hanya owner dari IP yang sama dengan
+                                                peminta yang bisa approve.
+                                            </p>
+                                        )
                                     ) : deciding?.id === req.id ? (
                                         <div className="flex flex-wrap items-center gap-2">
                                             <span className="font-medium">

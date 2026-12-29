@@ -1,7 +1,7 @@
 use laravel::auth::Authenticated;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
-use laravel::model::{create, update};
+use laravel::model::create;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::time::{SignedDuration, Timestamp, civil::Date};
@@ -279,6 +279,7 @@ struct PendingMove {
     expires_at: Timestamp,
     requested_by: String,
     can_decide: bool,
+    telegram_sent: bool,
 }
 
 pub async fn index(
@@ -346,6 +347,7 @@ async fn pending_moves(
         moves.push(PendingMove {
             id: cr.id,
             can_decide: may_decide && cr.requester_ip == ip,
+            telegram_sent: cr.telegram_message_id.is_some(),
             payload: cr.payload,
             expires_at: cr.expires_at,
             requested_by,
@@ -433,11 +435,13 @@ pub async fn store(
             }
             Err(err) => invalid!(source_id => err),
         }
-        request_move_approval(&server, &user, &plan, requester_ip).await?;
-        session.flash(
-            "status",
-            "Permintaan pindah file dikirim untuk approval owner (berlaku 15 menit).",
-        );
+        match request_move_approval(&server, &user, &plan, requester_ip).await? {
+            (_, None) => session.flash(
+                "status",
+                "Permintaan pindah file dikirim untuk approval owner (berlaku 15 menit).",
+            ),
+            (id, Some(err)) => session.flash("warning", notifications::approval_not_sent_notice(id, &err)),
+        }
         return Ok(Redirect::back());
     }
 
@@ -464,7 +468,7 @@ async fn request_move_approval(
     user: &User,
     plan: &TransferPlan,
     requester_ip: String,
-) -> laravel::Result<()> {
+) -> laravel::Result<(i64, Option<String>)> {
     let nonce = generate_nonce();
     let expires_at: Timestamp = (laravel::now() + SignedDuration::from_secs(15 * 60)).into();
     let mut cr = create!(ChangeRequest {
@@ -492,17 +496,7 @@ async fn request_move_approval(
         plan.filter_label(),
         user.email,
     );
-    match notifications::send_approval_prompt(&prompt, cr.id, &nonce).await {
-        Ok(msg_id) => {
-            update!(cr {
-                telegram_message_id: Some(msg_id),
-            })
-            .await?;
-        }
-        Err(err) => {
-            tracing::warn!(change_request_id = cr.id, error = %err, "Failed sending transfer approval prompt");
-        }
-    }
+    let not_sent = notifications::request_owner_approval(&mut cr, &prompt).await?;
 
     AuditLog::record(
         Some(user.id),
@@ -513,7 +507,7 @@ async fn request_move_approval(
         Some(requester_ip),
     )
     .await?;
-    Ok(())
+    Ok((cr.id, not_sent))
 }
 
 pub async fn destroy(
