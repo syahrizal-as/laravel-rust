@@ -7,7 +7,7 @@ use laravel::rate_limit::{self, Limit};
 use laravel::time::{SignedDuration, Timestamp, civil::Date};
 use laravel::validation::{ValidRequest, invalid};
 
-use crate::access::detect_client_ip;
+use crate::access::{detect_client_ip, is_access_locked};
 use crate::http::handlers::ops::generate_nonce;
 use crate::models::{AuditLog, ChangeRequest, Server, TransferRun, User};
 use crate::notifications;
@@ -270,7 +270,22 @@ pub async fn terminal(
     }
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Page> {
+/// A move waiting for the owner. `can_decide` follows the same rule as Access Control: only an owner
+/// on the requester's own IP may decide here; anyone else decides in Telegram.
+#[derive(serde::Serialize)]
+struct PendingMove {
+    id: i64,
+    payload: serde_json::Value,
+    expires_at: Timestamp,
+    requested_by: String,
+    can_decide: bool,
+}
+
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    request: Request,
+) -> laravel::Result<Page> {
     ensure_transfers_authorized(&user).await?;
     user.ensure_server_access(server.id).await?;
 
@@ -295,6 +310,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> 
         .order_by(ChangeRequest::created_at.desc())
         .get()
         .await?;
+    let pending_requests = pending_moves(&user, pending_requests, &request).await?;
 
     let can_manage_settings = user.has_role("owner").await? || user.has_permission("transfers.manage").await?;
     let file_counts = count_files_by_status(&runs).await?;
@@ -311,6 +327,31 @@ pub async fn index(Authenticated(user): Authenticated<User>, server: Server) -> 
             pendingRequests => pending_requests,
         },
     ))
+}
+
+async fn pending_moves(
+    user: &User,
+    requests: Vec<ChangeRequest>,
+    request: &Request,
+) -> laravel::Result<Vec<PendingMove>> {
+    let may_decide = user.has_role("owner").await? && !is_access_locked().await;
+    let ip = detect_client_ip(request).ip;
+    let mut moves = Vec::with_capacity(requests.len());
+    for cr in requests {
+        let requested_by = match cr.requested_by {
+            Some(id) => User::find(id).await?.map(|u| u.name),
+            None => None,
+        }
+        .unwrap_or_else(|| "System".to_owned());
+        moves.push(PendingMove {
+            id: cr.id,
+            can_decide: may_decide && cr.requester_ip == ip,
+            payload: cr.payload,
+            expires_at: cr.expires_at,
+            requested_by,
+        });
+    }
+    Ok(moves)
 }
 
 /// `{ "<run id>": { "<status>": count } }` for the runs on the page.
