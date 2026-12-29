@@ -9,6 +9,16 @@ Helper untuk menjalankan `rclone move` dari server yang dipantau ke Google Drive
 2. **Start Move** hanya diterima jika ada Dry-Run sukses dengan pilihan yang sama dalam 24 jam terakhir, lalu menunggu approval owner (Telegram atau Access Control, 15 menit).
 3. **Stop** mengirim SIGTERM ke rclone. File yang belum selesai terkirim tetap ada di server.
 
+## Izin Hapus di Folder Sumber
+`rclone move` menghapus setiap file sumber setelah tersalin. Untuk itu user `run_as` (misalnya `www-data`) butuh izin **tulis di folder yang berisi file itu**, bukan cuma izin baca file-nya. Folder milik `root:root` dengan mode 755 membuat semua file tersalin ke Drive, tetapi run tetap `failed` karena setiap penghapusan ditolak.
+
+`transfer check-permissions <source>` mengecek hal ini dengan user dan penurunan hak yang sama seperti saat move. Caranya: helper membuat lalu menghapus file kecil `.jaga-write-check-*` di folder sumber, lalu memeriksa setiap subfolder yang berisi file (maksimal sekitar 12 detik). Hasilnya `writable`, `run_as`, `path`, dan bila gagal juga `blocked_path`, `owner`, `group`, `mode`, `fix` (perintah `chown -R` yang perlu dijalankan admin), serta `reason`. Jika user `run_as` tidak ada, helper mengembalikan error `run_as user does not exist: <nama>`.
+
+- Halaman Transfers menjalankan cek ini untuk folder yang dipilih (hasilnya disimpan 30 detik). Selama folder belum bisa ditulis, halaman menampilkan peringatan berisi perintah `chown`, dan Start Move dinonaktifkan. Dry-Run tetap bisa.
+- Permintaan Start Move dicek ulang tanpa cache, dan `start ... move` di helper mengecek sekali lagi sebelum mulai. Dengan begitu approval yang datang belakangan pun tidak menjalankan move yang pasti gagal menghapus.
+
+Perintah ini butuh helper dan `sentinel-gateway` versi baru (jalankan ulang `install-target.sh`). Tanpa itu, halaman menampilkan "Izin folder sumber belum bisa dicek", dan Start Move tetap ditolak di sisi server karena cek tidak bisa dijalankan.
+
 Hanya satu transfer yang bisa berjalan per server. Transfer tetap berjalan walau koneksi SSH atau halaman ditutup.
 
 ## Log per File
@@ -35,6 +45,7 @@ Perintah `transfer files` butuh `sentinel-gateway` versi baru. Jalankan ulang `i
    ```bash
    ssh -i <key> sentinel_ro@<host> "transfer list"
    ssh -i <key> sentinel_ro@<host> "transfer remote-check <remote>"
+   ssh -i <key> sentinel_ro@<host> "transfer check-permissions <source>"
    ```
 
 ### Pengaturan lewat file

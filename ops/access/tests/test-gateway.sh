@@ -119,7 +119,7 @@ assert_fail_65_no_call "access reset"
 echo "PASS [unknown commands rejected]"
 
 # 9. transfer commands
-for action in list status stop source-save remote-save "source-delete panen" "remote-delete gdrive" "remote-check gdrive"; do
+for action in list status stop source-save remote-save "source-delete panen" "remote-delete gdrive" "remote-check gdrive" "check-permissions panen"; do
     run_gw "transfer $action" >/dev/null
     assert_last_call "sentinel-transfer:$action"
 done

@@ -61,6 +61,7 @@ pub fn routes(route: &mut Router) {
             transfer_run_files::index,
         );
         route.post("/servers/{server}/transfers/sources", transfer_sources::store);
+        route.get("/servers/{server}/transfers/sources/{source}", transfer_sources::show);
         route.delete(
             "/servers/{server}/transfers/sources/{source}",
             transfer_sources::destroy,

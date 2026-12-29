@@ -93,10 +93,10 @@ case "$cmd" in
     "transfer list"|"transfer status"|"transfer stop"|"transfer source-save"|"transfer remote-save")
         exec sudo -n /usr/local/sbin/sentinel-transfer "${cmd#transfer }"
         ;;
-    "transfer source-delete "*|"transfer remote-delete "*|"transfer remote-check "*)
+    "transfer source-delete "*|"transfer remote-delete "*|"transfer remote-check "*|"transfer check-permissions "*)
         read -r _ action id extra <<<"$cmd"
         if [[ ! "${id:-}" =~ ^[A-Za-z0-9_-]+$ || -n "${extra:-}" ]]; then
-            echo '{"ok":false,"error":"Usage: transfer <source-delete|remote-delete|remote-check> <id>"}'
+            echo '{"ok":false,"error":"Usage: transfer <source-delete|remote-delete|remote-check|check-permissions> <id>"}'
             exit 65
         fi
         exec sudo -n /usr/local/sbin/sentinel-transfer "$action" "$id"

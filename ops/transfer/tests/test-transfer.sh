@@ -38,7 +38,8 @@ use_case() {
   "sources": [
     {"id": "docs", "path": "$SRC", "run_as": "$(id -un)", "remotes": ["drive"]},
     {"id": "root", "path": "/", "run_as": "$(id -un)"},
-    {"id": "nouser", "path": "$SRC"}
+    {"id": "nouser", "path": "$SRC"},
+    {"id": "ghost", "path": "$SRC", "run_as": "jaga-no-such-user"}
   ],
   "remotes": [
     {"id": "drive", "target": "fake_drive:"},
@@ -134,6 +135,48 @@ if [[ "$(id -u)" != 0 ]]; then
         || fail "the rest must still be sent: $events"
     [[ "$(transfer status | field log)" == *"feb01.txt: Copied (new)"*"feb01.txt: Deleted"* ]] || fail "copy, then delete"
     echo "PASS [unreadable file reported failed, others copied and deleted]"
+fi
+
+expect_rc2() {
+    local expected="$1" out rc=0
+    shift
+    out="$(transfer "$@")" || rc=$?
+    [[ "$rc" -eq 2 && "$out" == *"$expected"* ]] || fail "expected rc 2 with '$expected' for '$*', got rc=$rc $out"
+}
+
+use_case permissions
+access="$(transfer check-permissions docs)"
+[[ "$(field writable <<<"$access")" == True && "$(field run_as <<<"$access")" == "$(id -un)" ]] \
+    || fail "a folder the run_as user owns is writable: $access"
+[[ "$access" != *reason* && -z "$(ls -A "$SRC" | grep jaga-write-check || true)" ]] \
+    || fail "a writable folder needs no reason and the probe file must be gone: $access"
+expect_rc2 "run_as user does not exist: jaga-no-such-user" check-permissions ghost
+expect_rc2 "no run_as" check-permissions nouser
+expect_rc2 "not in allowlist" check-permissions unknown
+echo "PASS [check-permissions: writable folder, missing or unknown run_as]"
+
+if [[ "$(id -u)" != 0 ]]; then
+    chmod 555 "$SRC"
+    access="$(transfer check-permissions docs)"
+    [[ "$(field writable <<<"$access")" == False && "$(field blocked_path <<<"$access")" == "$SRC" ]] \
+        || fail "a read-only source folder is not writable: $access"
+    [[ "$(field fix <<<"$access")" == "chown -R $(id -un):$(id -gn) $SRC" && "$(field reason <<<"$access")" == *"not deleted"* ]] \
+        || fail "the reply must say how to fix it: $access"
+    expect_rc2 "not deleted after the move" start docs drive - - - move
+    [[ -f "$SRC/jan31.txt" && -z "$(ls -A "$DST")" && "$(transfer status | field status)" != running ]] \
+        || fail "a move into a folder it cannot delete from must not start"
+    transfer start docs drive - - - dry-run >/dev/null
+    wait_for ok
+    echo "PASS [read-only source: move refused up front, dry-run still allowed]"
+
+    chmod 755 "$SRC"
+    chmod 555 "$SRC/sub"
+    access="$(transfer check-permissions docs)"
+    [[ "$(field writable <<<"$access")" == False && "$(field blocked_path <<<"$access")" == "$SRC/sub" ]] \
+        || fail "a read-only subfolder holding files blocks the move too: $access"
+    chmod 755 "$SRC/sub"
+    [[ "$(transfer check-permissions docs | field writable)" == True ]] || fail "fixed folders are writable again"
+    echo "PASS [read-only subfolder found, writable again once fixed]"
 fi
 
 use_case event_paging

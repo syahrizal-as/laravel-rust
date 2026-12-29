@@ -3,9 +3,16 @@ use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 
 use crate::access::detect_client_ip;
-use crate::http::handlers::transfers::{enforce_transfer_rate_limit, ensure_transfer_settings_owner};
+use crate::http::handlers::transfers::{
+    enforce_transfer_rate_limit, ensure_transfer_settings_owner, ensure_transfers_authorized,
+};
 use crate::models::{AuditLog, Server, User};
-use crate::transfers::{delete_source, save_source};
+use crate::transfers::{cached_source_access, delete_source, fresh_source_access, save_source};
+
+#[laravel::query]
+pub struct SourceAccessQuery {
+    pub refresh: Option<String>,
+}
 
 #[laravel::input]
 #[validate(anyone)]
@@ -39,6 +46,27 @@ pub async fn store(
 
     session.flash("status", "Folder sumber ditambahkan.");
     Ok(Redirect::back())
+}
+
+/// Whether a move from this source could delete what it copies, so the page can warn before Start Move.
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    Params((server_id, source_id)): Params<(i64, String)>,
+    Query(query): Query<SourceAccessQuery>,
+) -> laravel::Result<Json<serde_json::Value>> {
+    ensure_transfers_authorized(&user).await?;
+    user.ensure_server_access(server_id).await?;
+    let server = Server::find(server_id).await?.or_abort(404)?;
+    let access = if query.refresh.is_some() {
+        enforce_transfer_rate_limit(user.id).await?;
+        fresh_source_access(&server, &source_id).await?
+    } else {
+        cached_source_access(&server, &source_id).await?
+    };
+    Ok(Json(match access {
+        Ok(access) => serde_json::json!({ "blocker": access.move_blocker(), "access": access }),
+        Err(err) => serde_json::json!({ "error": err }),
+    }))
 }
 
 pub async fn destroy(

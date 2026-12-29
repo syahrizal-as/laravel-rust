@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use laravel::cache;
 use laravel::model::{create, row, update};
 use laravel::time::{SignedDuration, Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use crate::sanitization::sanitize_probe_text;
 pub const CHANGE_REQUEST_KIND: &str = "transfer.move";
 const DRY_RUN_VALID_HOURS: i64 = 24;
 const FILE_INSERT_BATCH: usize = 1000;
+const SOURCE_ACCESS_CACHE: SignedDuration = SignedDuration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferSource {
@@ -71,6 +73,45 @@ pub struct SavedEntry {
 pub struct RemoteQuota {
     pub total: Option<i64>,
     pub free: Option<i64>,
+}
+
+/// Whether the source's `run_as` user may delete what a move copies: without write access to the
+/// folders holding the files, rclone copies everything and then fails on every delete.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceAccess {
+    pub writable: bool,
+    pub run_as: String,
+    pub path: String,
+    #[serde(default)]
+    pub blocked_path: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub fix: Option<String>,
+}
+
+impl SourceAccess {
+    /// Why a move from this source must not start yet, or `None` when it may.
+    pub fn move_blocker(&self) -> Option<String> {
+        if self.writable {
+            return None;
+        }
+        let blocked = self.blocked_path.as_deref().unwrap_or(&self.path);
+        let owner = match (&self.owner, &self.group) {
+            (Some(owner), Some(group)) => format!("{owner}:{group}"),
+            _ => "user lain".to_owned(),
+        };
+        let fix = self
+            .fix
+            .clone()
+            .unwrap_or_else(|| format!("chown -R {}:{} {}", self.run_as, self.run_as, self.path));
+        Some(format!(
+            "Folder {blocked} dimiliki {owner}, bukan {run_as}. File BISA disalin tapi TIDAK BISA dihapus setelah pindah. Jalankan dulu di server: {fix}",
+            run_as = self.run_as,
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,6 +329,32 @@ pub async fn check_remote(server: &Server, remote_id: &str) -> Result<RemoteQuot
     call_helper(server, &format!("transfer remote-check {id}"))
         .await
         .map_err(|err| sanitize_ops_output(&err))
+}
+
+pub async fn check_source_access(server: &Server, source_id: &str) -> Result<SourceAccess, String> {
+    let id = validate_ops_identifier(source_id)?;
+    call_helper(server, &format!("transfer check-permissions {id}"))
+        .await
+        .map_err(|err| sanitize_ops_output(&err))
+}
+
+fn source_access_key(server: &Server, source_id: &str) -> String {
+    format!("transfer_source_access:{}:{source_id}", server.id)
+}
+
+/// The page asks again whenever the chosen source changes, so a short cache keeps that off SSH.
+pub async fn cached_source_access(server: &Server, source_id: &str) -> laravel::Result<Result<SourceAccess, String>> {
+    cache::remember(&source_access_key(server, source_id), SOURCE_ACCESS_CACHE, async || {
+        Ok(check_source_access(server, source_id).await)
+    })
+    .await
+}
+
+/// Always asks the host, and refreshes what the page shows with the answer.
+pub async fn fresh_source_access(server: &Server, source_id: &str) -> laravel::Result<Result<SourceAccess, String>> {
+    let access = check_source_access(server, source_id).await;
+    cache::put(&source_access_key(server, source_id), &access, SOURCE_ACCESS_CACHE).await?;
+    Ok(access)
 }
 
 pub async fn stop_transfer(server: &Server) -> Result<HostTransfer, String> {
