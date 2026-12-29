@@ -16,6 +16,8 @@ export JAGA_TRANSFER_STATE_DIR="$TMP_DIR/state"
 
 transfer() { python3 -I "$TRANSFER_BIN" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Reads a field from the JSON reply piped in: `transfer status | field run_id`.
+field() { python3 -I -c 'import json,sys; v=json.load(sys.stdin); [v := v[int(k) if k.isdigit() else k] for k in sys.argv[1].split(".")]; print(v if not isinstance(v,(list,dict)) else json.dumps(v,sort_keys=True))' "$1"; }
 
 # Each case gets its own source and destination folder.
 use_case() {
@@ -76,17 +78,78 @@ use_case dry_run
 [[ "$(transfer list)" == *'"id":"docs"'*'"id":"drive"'*'"id":"list"'* ]] || fail "list is incomplete"
 echo "PASS [list and idle status]"
 
-transfer start docs drive - - - dry-run >/dev/null
+reply="$(transfer start docs drive - - - dry-run)"
 wait_for ok
 [[ -f "$SRC/jan31.txt" && -z "$(ls -A "$DST")" ]] || fail "dry-run must not touch files"
 echo "PASS [dry-run leaves files alone]"
 
+paths="$(field files <<<"$reply" | python3 -I -c 'import json,sys; print(" ".join(sorted(f["path"] for f in json.load(sys.stdin))))')"
+[[ "$paths" == "feb01.txt jan31.txt sub/listed.txt" ]] || fail "dry-run must list every file it would move: $paths"
+[[ "$(field files.0.size <<<"$reply")" =~ ^[0-9]+$ && "$(field files.0.modtime <<<"$reply")" == 20* ]] \
+    || fail "listed files need size and modtime: $reply"
+[[ "$(transfer files "$(field run_id <<<"$reply")" 0 | field events)" == "[]" ]] || fail "a dry-run must never report a file as sent"
+echo "PASS [dry-run lists files and reports none sent]"
+
 use_case date_range
-transfer start docs drive - 2025-01-01 2025-01-31 move >/dev/null
+reply="$(transfer start docs drive - 2025-01-01 2025-01-31 move)"
 wait_for ok
 [[ -f "$DST/jan31.txt" && ! -f "$SRC/jan31.txt" ]] || fail "last day of the range must be moved"
 [[ -f "$SRC/feb01.txt" && -f "$SRC/sub/listed.txt" ]] || fail "files outside the range must stay"
 echo "PASS [move honours an inclusive date range]"
+
+[[ "$(field files <<<"$reply")" == *'"path": "jan31.txt"'* && "$(field files <<<"$reply")" != *feb01* ]] \
+    || fail "the snapshot must hold the files in range only: $reply"
+log="$(transfer status | field log)"
+[[ "$log" == *--files-from-raw* && "$log" != *--max-age* ]] || fail "the move must use the snapshot, not the dates: $log"
+events="$(transfer files "$(field run_id <<<"$reply")" 0)"
+[[ "$(field events <<<"$events")" == '[{"at": '*'"error": null, "path": "jan31.txt", "status": "sent"}]' ]] \
+    || fail "the moved file must be reported sent: $events"
+[[ "$(field next <<<"$events")" == 1 && "$(field more <<<"$events")" == False ]] || fail "next offset: $events"
+[[ "$(transfer files "$(field run_id <<<"$reply")" 1 | field events)" == "[]" ]] || fail "offset must skip seen events"
+echo "PASS [move is held to the listed snapshot and reports each file]"
+
+use_case same_names
+rm "$SRC/feb01.txt" "$SRC/jan31.txt"
+echo top > "$SRC/listed.txt"
+echo old > "$DST/listed.txt"
+reply="$(transfer start docs drive - - - move)"
+wait_for ok
+sent="$(transfer files "$(field run_id <<<"$reply")" 0 | field events | python3 -I -c 'import json,sys; print(" ".join(sorted({e["path"] + "=" + e["status"] for e in json.load(sys.stdin)})))')"
+[[ "$sent" == "listed.txt=sent sub/listed.txt=sent" ]] || fail "files are told apart by their path in the folder: $sent"
+[[ "$(cat "$DST/listed.txt")" == top && -z "$(ls -A "$SRC/sub")" ]] || fail "both files must arrive"
+echo "PASS [same file name in two folders, existing file replaced]"
+
+if [[ "$(id -u)" != 0 ]]; then
+    use_case unreadable
+    # A crypt remote is another backend, so rclone copies and then deletes, as it does for Google Drive.
+    printf '[fake_drive]\ntype = crypt\nremote = %s\npassword = %s\n' "$DST" "$(rclone obscure test)" > "$TMP_DIR/rclone.conf"
+    chmod 000 "$SRC/jan31.txt"
+    reply="$(transfer start docs drive - - - move)"
+    wait_for failed
+    chmod 644 "$SRC/jan31.txt"
+    events="$(transfer files "$(field run_id <<<"$reply")" 0 | field events)"
+    [[ "$events" == *'"path": "jan31.txt", "status": "failed"'* && "$events" == *'permission denied'* ]] \
+        || fail "a file rclone cannot read must be reported failed with its error: $events"
+    [[ "$events" == *'"path": "feb01.txt", "status": "sent"'* && -f "$SRC/jan31.txt" && ! -f "$SRC/feb01.txt" ]] \
+        || fail "the rest must still be sent: $events"
+    [[ "$(transfer status | field log)" == *"feb01.txt: Copied (new)"*"feb01.txt: Deleted"* ]] || fail "copy, then delete"
+    echo "PASS [unreadable file reported failed, others copied and deleted]"
+fi
+
+use_case event_paging
+rc=0
+transfer files "$(field run_id <<<"$reply")" -1 >/dev/null || rc=$?
+[[ "$rc" -eq 2 ]] || fail "a negative offset must be rejected"
+[[ "$(transfer files nosuchrun 0)" == '{"ok":true,"events":[],"next":0,"more":false}' ]] || fail "unknown run has no events"
+mkdir -p "$JAGA_TRANSFER_STATE_DIR"
+python3 -I -c 'import json; print("".join(json.dumps({"path": f"f{i}", "status": "sent"}) + "\n" for i in range(2001)), end="")' \
+    > "$JAGA_TRANSFER_STATE_DIR/paged.events.jsonl"
+printf '{"path": "half' >> "$JAGA_TRANSFER_STATE_DIR/paged.events.jsonl"
+first="$(transfer files paged 0)"
+[[ "$(field next <<<"$first")" == 2000 && "$(field more <<<"$first")" == True ]] || fail "events come a page at a time"
+rest="$(transfer files paged 2000)"
+[[ "$(field next <<<"$rest")" == 2001 && "$(field more <<<"$rest")" == False ]] || fail "a half-written line must wait: $rest"
+echo "PASS [events are paged and a half-written line is not read]"
 
 use_case until_today
 today="$(date +%F)"
@@ -115,6 +178,7 @@ echo "PASS [unsafe requests rejected]"
 
 cat > "$TMP_DIR/slow-rclone" <<'SLOW'
 #!/usr/bin/env bash
+[[ "$1" == lsjson ]] && { echo '[]'; exit 0; }
 echo "slow transfer started"
 exec sleep 30
 SLOW
@@ -154,6 +218,7 @@ JSON
 cat > "$TMP_DIR/show-config" <<'STUB'
 #!/usr/bin/env bash
 if [[ "$1" == about ]]; then echo '{"total": 100, "free": 40}'; exit 0; fi
+if [[ "$1" == lsjson ]]; then echo '[]'; exit 0; fi
 while [[ $# -gt 0 ]]; do [[ "$1" == --config ]] && cat "$2" && echo "config at $2"; shift; done
 STUB
 chmod 755 "$TMP_DIR" "$TMP_DIR/show-config"

@@ -11,6 +11,17 @@ Helper untuk menjalankan `rclone move` dari server yang dipantau ke Google Drive
 
 Hanya satu transfer yang bisa berjalan per server. Transfer tetap berjalan walau koneksi SSH atau halaman ditutup.
 
+## Log per File
+1. Saat `start`, helper menjalankan `rclone lsjson -R --files-only` dengan filter yang sama (rentang tanggal atau daftar file) dan mengembalikan daftarnya (`path` relatif terhadap folder sumber, `size`, `modtime`). JagaServer mencatat setiap file di tabel `transfer_files` dengan status `pending`.
+2. `rclone move` dijalankan dengan daftar itu sebagai `--files-from-raw`, tanpa flag tanggal. File yang dipindah persis yang dicatat; file yang masuk di tengah jalan menunggu run berikutnya.
+3. Move berjalan dengan `--use-json-log -v`. Supervisor membaca log JSON rclone, menulis versi yang mudah dibaca ke `<run-id>.log`, dan mencatat per file di `<run-id>.events.jsonl`:
+   - `sent` saat rclone menghapus file dari sumber (`Deleted`, setelah `Copied (new)` atau `Copied (replaced existing)`, atau tanpa copy bila tujuan sudah punya salinan yang identik), atau memindahkannya server-side (`Moved (server-side)`).
+   - `failed` untuk baris `level: error` yang menyebut file itu, dengan pesan error-nya. Retry yang kemudian sukses menimpa status ini.
+4. JagaServer mengambil laporan itu lewat `transfer files <run-id> <offset>` (2000 per halaman) setiap kali status transfer disinkronkan. File yang masih `pending` saat run selesai atau dihentikan ditandai `failed` ("tidak terkirim"). Baris Dry-Run tidak pernah ditandai `sent`; saat Dry-Run selesai, barisnya menjadi `skipped`.
+5. Nama file yang mengandung karakter kontrol (misalnya baris baru) tidak bisa dimasukkan ke `--files-from-raw`, jadi dicatat `skipped` dan tidak dipindah.
+
+Perintah `transfer files` butuh `sentinel-gateway` versi baru. Jalankan ulang `install-target.sh` di host untuk memperbarui helper dan gateway sekaligus. Host dengan helper lama tetap bisa memindah file, tetapi tanpa log per file.
+
 ## Instalasi di Host Target
 1. Pasang rclone dan helper. `--allow-root` adalah folder induk yang isinya boleh dipilih owner dari halaman web, dan `--run-as` adalah user non-root pemilik filenya:
    ```bash
@@ -40,17 +51,17 @@ Client Secret dan token dari halaman web dikirim lewat stdin SSH dan disimpan di
 Di sisi JagaServer, jalankan `migrate` dan `sentinel:seed-rbac` (menambah permission `transfers.run` untuk owner dan operator).
 
 ## Catatan Filter
-- Tanggal memakai waktu modifikasi file menurut zona waktu server; kedua ujung rentang ikut terpilih.
+- Tanggal memakai **modtime** (`--max-age`/`--min-age`): tanggal terakhir isi file diubah, bukan tanggal file dibuat. Zona waktunya mengikuti server, dan kedua ujung rentang ikut terpilih.
 - Rclone menolak `--files-from` digabung dengan filter lain, jadi pilih salah satu.
 
 ## Log
-Setiap run punya log sendiri di `/var/lib/jagaserver/transfer/<run-id>.log`. Log tidak dihapus otomatis karena menjadi catatan file apa saja yang sudah dipindah.
+Setiap run punya log sendiri di `/var/lib/jagaserver/transfer/<run-id>.log`, ditambah laporan per file di `<run-id>.events.jsonl`. Keduanya tidak dihapus otomatis karena menjadi catatan file apa saja yang sudah dipindah.
 
 ## Pengujian
 ```bash
 bash ops/transfer/tests/test-transfer.sh
 ```
-Memakai rclone asli dengan remote lokal di folder sementara.
+Memakai rclone asli dengan remote lokal di folder sementara. Skrip ini memakai `touch -d`, `sed -i`, dan `stat -c` versi GNU (Linux).
 
 ## Rollback
 ```bash

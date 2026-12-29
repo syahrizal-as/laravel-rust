@@ -2,6 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DateRangePicker } from '../../components/DateRangePicker';
 import { TransferGuide } from '../../components/TransferGuide';
+import { TransferFileSummary, TransferRunFiles, type TransferFileCounts } from '../../components/TransferRunFiles';
 import { TransferSettings } from '../../components/TransferSettings';
 import AppLayout from '../../layouts/AppLayout';
 import type { ServerItem, TransferCatalog } from '../../types';
@@ -37,6 +38,7 @@ interface TransfersProps {
     catalog: TransferCatalog;
     hostError: string | null;
     runs: TransferRunItem[];
+    fileCounts: Record<string, TransferFileCounts>;
     isOwner: boolean;
     pendingRequests: { id: number; payload: TransferPlan; expires_at: string }[];
 }
@@ -82,9 +84,9 @@ function dayAfter(date: string): string {
 
 function describeFilter(plan: TransferPlan): string {
     if (plan.file_list_id) return `daftar file ${plan.file_list_id}`;
-    if (plan.date_from && plan.date_to) return `file ${plan.date_from} s.d. ${plan.date_to}`;
-    if (plan.date_from) return `file sejak ${plan.date_from}`;
-    if (plan.date_to) return `file sampai ${plan.date_to}`;
+    if (plan.date_from && plan.date_to) return `file diubah ${plan.date_from} s.d. ${plan.date_to}`;
+    if (plan.date_from) return `file diubah sejak ${plan.date_from}`;
+    if (plan.date_to) return `file diubah sampai ${plan.date_to}`;
     return 'semua file di folder';
 }
 
@@ -101,11 +103,38 @@ function StatusBadge({ status }: { status: string }) {
     );
 }
 
+function RunRow({ run, baseUrl, counts }: { run: TransferRunItem; baseUrl: string; counts?: TransferFileCounts }) {
+    const [open, setOpen] = useState(false);
+    const version = `${run.status}:${JSON.stringify(counts ?? {})}`;
+    return (
+        <details className="px-5 py-3 text-xs" onToggle={(e) => setOpen(e.currentTarget.open)}>
+            <summary className="cursor-pointer text-slate-700 dark:text-slate-200">
+                <span className="inline-flex flex-wrap items-center gap-2 align-middle">
+                    <StatusBadge status={run.status} />
+                    <span className="font-semibold">{run.mode === 'move' ? 'Move' : 'Dry-Run'}</span>
+                    <span className="font-mono break-all">
+                        {run.source_path} → {run.remote_target}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                        {describeFilter(run)} · {formatWib(run.started_at)}
+                    </span>
+                    <TransferFileSummary counts={counts} />
+                </span>
+            </summary>
+            <TransferRunFiles url={`${baseUrl}/${run.id}/files`} open={open} version={version} />
+            <pre className="mt-2 max-h-60 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] break-words whitespace-pre-wrap text-slate-300">
+                {run.log_tail ?? 'Log belum tersedia.'}
+            </pre>
+        </details>
+    );
+}
+
 export default function ServerTransfers({
     server,
     catalog,
     hostError,
     runs,
+    fileCounts,
     isOwner,
     pendingRequests,
 }: TransfersProps) {
@@ -219,7 +248,9 @@ export default function ServerTransfers({
             setTransfer(body.transfer);
             const seen = `${body.transfer.run_id}:${body.transfer.status}`;
             if (lastSeen.current !== null && lastSeen.current !== seen) {
-                router.reload({ only: ['runs', 'pendingRequests'] });
+                router.reload({ only: ['runs', 'fileCounts', 'pendingRequests'] });
+            } else if (body.transfer.status === 'running' && body.transfer.mode === 'move') {
+                router.reload({ only: ['fileCounts'] });
             }
             lastSeen.current = seen;
         } catch (err) {
@@ -250,16 +281,19 @@ export default function ServerTransfers({
     const preview =
         source && remote
             ? [
-                  'rclone move',
-                  source.path,
-                  remote.target,
-                  fileList && `--files-from ${fileList.path}`,
-                  dateFrom && `--max-age ${dateFrom}`,
-                  dateTo && `--min-age ${dayAfter(dateTo)}`,
-                  '-v --stats=30s',
-              ]
-                  .filter(Boolean)
-                  .join(' ')
+                  '# 1. daftar file yang dipilih filter (dicatat sebagai log per file)',
+                  [
+                      'rclone lsjson -R --files-only',
+                      source.path,
+                      fileList && `--files-from ${fileList.path}`,
+                      dateFrom && `--max-age ${dateFrom}`,
+                      dateTo && `--min-age ${dayAfter(dateTo)}`,
+                  ]
+                      .filter(Boolean)
+                      .join(' '),
+                  '# 2. pindahkan persis daftar itu',
+                  `rclone move ${source.path} ${remote.target} --files-from-raw <daftar langkah 1> --use-json-log -v --stats=30s`,
+              ].join('\n')
             : '-';
 
     const submit = (mode: 'dry-run' | 'move') => {
@@ -395,7 +429,7 @@ export default function ServerTransfers({
                         </label>
 
                         <div>
-                            <div className={LABEL}>Filter Rentang Tanggal File (opsional)</div>
+                            <div className={LABEL}>Filter Tanggal Diubah / modtime (opsional)</div>
                             <DateRangePicker
                                 from={dateFrom}
                                 to={dateTo}
@@ -406,8 +440,9 @@ export default function ServerTransfers({
                                 }}
                             />
                             <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                Memakai tanggal terakhir file diubah, sesuai jam server. Rclone tidak bisa menggabungkan
-                                rentang tanggal dengan daftar file.
+                                Yang dipakai adalah <strong>modtime</strong>: tanggal terakhir isi file diubah, bukan
+                                tanggal file dibuat. File lama yang baru diedit ikut tanggal editnya. Mengikuti jam
+                                server. Rclone tidak bisa menggabungkan rentang tanggal dengan daftar file.
                             </p>
                         </div>
 
@@ -496,25 +531,7 @@ export default function ServerTransfers({
                             </p>
                         )}
                         {runs.map((run) => (
-                            <details key={run.id} className="px-5 py-3 text-xs">
-                                <summary className="cursor-pointer text-slate-700 dark:text-slate-200">
-                                    <span className="inline-flex flex-wrap items-center gap-2 align-middle">
-                                        <StatusBadge status={run.status} />
-                                        <span className="font-semibold">
-                                            {run.mode === 'move' ? 'Move' : 'Dry-Run'}
-                                        </span>
-                                        <span className="font-mono break-all">
-                                            {run.source_path} → {run.remote_target}
-                                        </span>
-                                        <span className="text-slate-500 dark:text-slate-400">
-                                            {describeFilter(run)} · {formatWib(run.started_at)}
-                                        </span>
-                                    </span>
-                                </summary>
-                                <pre className="mt-2 max-h-60 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] break-words whitespace-pre-wrap text-slate-300">
-                                    {run.log_tail ?? 'Log belum tersedia.'}
-                                </pre>
-                            </details>
+                            <RunRow key={run.id} run={run} baseUrl={baseUrl} counts={fileCounts[String(run.id)]} />
                         ))}
                     </div>
                 </section>

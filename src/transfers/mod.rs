@@ -1,14 +1,17 @@
-use laravel::model::{create, update};
+use std::collections::HashMap;
+
+use laravel::model::{create, row, update};
 use laravel::time::{SignedDuration, Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Server, TransferRun};
+use crate::models::{Server, TransferFile, TransferRun};
 use crate::notifications;
 use crate::ops::{run_sentinel_ops_raw, run_sentinel_ops_raw_with_input, sanitize_ops_output, validate_ops_identifier};
 use crate::sanitization::sanitize_probe_text;
 
 pub const CHANGE_REQUEST_KIND: &str = "transfer.move";
 const DRY_RUN_VALID_HOURS: i64 = 24;
+const FILE_INSERT_BATCH: usize = 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferSource {
@@ -87,6 +90,45 @@ pub struct HostTransfer {
     pub started_at: Option<Timestamp>,
     #[serde(default)]
     pub finished_at: Option<Timestamp>,
+}
+
+/// A file the host's listing picked for a run, before anything is moved.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListedFile {
+    pub path: String,
+    pub size: i64,
+    pub modtime: Timestamp,
+    /// Why the host left this file out of the move, when it did.
+    #[serde(default)]
+    pub skipped: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StartedTransfer {
+    #[serde(flatten)]
+    host: HostTransfer,
+    /// Missing from hosts whose helper predates the per-file log.
+    #[serde(default)]
+    files: Vec<ListedFile>,
+}
+
+/// What rclone reported about one file during a move.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FileEvent {
+    pub path: String,
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub at: Option<Timestamp>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileEventPage {
+    pub events: Vec<FileEvent>,
+    pub next: i64,
+    #[serde(default)]
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,9 +212,9 @@ impl TransferPlan {
     pub fn filter_label(&self) -> String {
         match (&self.file_list_id, self.date_from, self.date_to) {
             (Some(list), _, _) => format!("daftar file `{list}`"),
-            (None, Some(from), Some(to)) => format!("file bertanggal {from} s.d. {to}"),
-            (None, Some(from), None) => format!("file sejak {from}"),
-            (None, None, Some(to)) => format!("file sampai {to}"),
+            (None, Some(from), Some(to)) => format!("file diubah (modtime) {from} s.d. {to}"),
+            (None, Some(from), None) => format!("file diubah (modtime) sejak {from}"),
+            (None, None, Some(to)) => format!("file diubah (modtime) sampai {to}"),
             (None, None, None) => "SEMUA file di folder".to_owned(),
         }
     }
@@ -258,8 +300,8 @@ pub async fn start_transfer(
     plan: &TransferPlan,
     mode: &str,
 ) -> laravel::Result<Result<TransferRun, String>> {
-    let host: HostTransfer = match call_helper(server, &plan.start_command(mode)).await {
-        Ok(host) => host,
+    let StartedTransfer { host, files } = match call_helper(server, &plan.start_command(mode)).await {
+        Ok(started) => started,
         Err(err) => return Ok(Err(err)),
     };
     let Some(run_id) = host.run_id.clone() else {
@@ -285,7 +327,93 @@ pub async fn start_transfer(
         finished_at: None,
     })
     .await?;
+    record_listed_files(&run, &files).await?;
     Ok(Ok(run))
+}
+
+/// Every file the run will move starts as `pending`, before the host reports anything.
+pub async fn record_listed_files(run: &TransferRun, files: &[ListedFile]) -> laravel::Result<()> {
+    for batch in files.chunks(FILE_INSERT_BATCH) {
+        let rows = batch.iter().map(|file| {
+            row!(TransferFile {
+                transfer_run_id: run.id,
+                relative_path: file.path.clone(),
+                size: file.size,
+                modtime: to_stored_precision(file.modtime),
+                status: if file.skipped.is_some() { "skipped" } else { "pending" }.to_owned(),
+                error: file.skipped.clone(),
+                sent_at: None,
+            })
+        });
+        TransferFile::insert(rows).await?;
+    }
+    Ok(())
+}
+
+/// rclone reports nanoseconds but the column keeps microseconds; cutting here keeps
+/// path + size + modtime comparable with what was stored for an earlier run.
+fn to_stored_precision(modtime: Timestamp) -> Timestamp {
+    Timestamp::from_microsecond(modtime.as_microsecond()).unwrap_or(modtime)
+}
+
+/// Applies the host's reports in order, so a retry that succeeds replaces an earlier failure.
+pub async fn apply_file_events(run: &TransferRun, events: &[FileEvent]) -> laravel::Result<()> {
+    let mut latest: HashMap<&str, &FileEvent> = HashMap::new();
+    for event in events {
+        if matches!(event.status.as_str(), "sent" | "failed") {
+            latest.insert(event.path.as_str(), event);
+        }
+    }
+
+    for (path, event) in latest {
+        let sent = event.status == "sent";
+        update!(TransferFile::query().filter(
+            TransferFile::transfer_run_id.eq(run.id)
+                & TransferFile::relative_path.eq(path)
+                & !TransferFile::status.eq("skipped")
+        ) {
+            status: event.status.clone(),
+            error: if sent { None } else { event.error.clone() },
+            sent_at: if sent { Some(event.at.unwrap_or_else(|| laravel::now().into())) } else { None },
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Reads the per-file reports the host has written since the last sync.
+async fn sync_file_events(server: &Server, run: &TransferRun) -> laravel::Result<Result<(), String>> {
+    // A dry-run sends nothing, and a run from an older helper has no file rows to update.
+    let has_files = TransferFile::query()
+        .filter(TransferFile::transfer_run_id.eq(run.id))
+        .exists()
+        .await?;
+    if run.mode != "move" || !has_files {
+        return Ok(Ok(()));
+    }
+    let run_id = match validate_ops_identifier(&run.run_id) {
+        Ok(id) => id,
+        Err(err) => return Ok(Err(err)),
+    };
+
+    let mut offset = i64::from(run.file_events_seen);
+    loop {
+        let page: FileEventPage = match call_helper(server, &format!("transfer files {run_id} {offset}")).await {
+            Ok(page) => page,
+            Err(err) => return Ok(Err(err)),
+        };
+        apply_file_events(run, &page.events).await?;
+        offset = page.next;
+        let seen = i32::try_from(offset).unwrap_or(i32::MAX);
+        // The page poll and the scheduler may sync at once; the offset only moves forward.
+        update!(TransferRun::query().filter(TransferRun::id.eq(run.id) & TransferRun::file_events_seen.lt(seen)) {
+            file_events_seen: seen,
+        })
+        .await?;
+        if !page.more {
+            return Ok(Ok(()));
+        }
+    }
 }
 
 /// A move is only offered after a successful dry-run of exactly the same plan.
@@ -317,7 +445,12 @@ pub async fn sync_transfers(server: &Server) -> laravel::Result<Result<HostTrans
     };
     host.log = sanitize_ops_output(&host.log);
 
+    // After the status, so a run that just ended has written all its reports before it is closed.
     for run in running {
+        if let Err(err) = sync_file_events(server, &run).await? {
+            tracing::warn!(run_id = %run.run_id, error = %err, "Could not read per-file transfer reports");
+            continue;
+        }
         record_outcome(server, run, &host).await?;
     }
     Ok(Ok(host))
@@ -349,6 +482,10 @@ pub async fn record_outcome(server: &Server, run: TransferRun, host: &HostTransf
     })
     .await?;
 
+    if closed > 0 {
+        close_pending_files(&run, status).await?;
+    }
+
     if closed > 0 && run.mode == "move" {
         let icon = if status == "ok" { "✅" } else { "❌" };
         let _ = notifications::send_test_message(&format!(
@@ -360,5 +497,25 @@ pub async fn record_outcome(server: &Server, run: TransferRun, host: &HostTransf
         ))
         .await;
     }
+    Ok(())
+}
+
+/// Files the host never reported as sent did not reach Google Drive and are still on the server.
+async fn close_pending_files(run: &TransferRun, run_status: &str) -> laravel::Result<()> {
+    let (status, error) = if run.mode == "move" {
+        (
+            "failed",
+            format!("Tidak terkirim: rclone tidak melaporkan file ini selesai (run berakhir `{run_status}`)."),
+        )
+    } else {
+        ("skipped", "Dry-run: hanya didaftar, tidak dipindah.".to_owned())
+    };
+    update!(TransferFile::query().filter(
+        TransferFile::transfer_run_id.eq(run.id) & TransferFile::status.eq("pending")
+    ) {
+        status: status.to_owned(),
+        error: Some(error),
+    })
+    .await?;
     Ok(())
 }

@@ -23,5 +23,5 @@ pub use raw_request_event::RawRequestEvent;
 pub use rbac::{Menu, Permission, RbacPolicy, Role};
 pub use server::{Endpoint, MaintenanceWindow, Server, ServerFactory, ServerPolicy};
 pub use server_port::ServerPort;
-pub use transfer_run::TransferRun;
+pub use transfer_run::{TransferFile, TransferRun};
 pub use user::{User, UserFactory};

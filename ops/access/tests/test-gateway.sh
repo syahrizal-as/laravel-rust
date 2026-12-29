@@ -125,6 +125,8 @@ for action in list status stop source-save remote-save "source-delete panen" "re
 done
 run_gw "transfer start panen gdrive_panen - 2025-01-01 2025-01-31 dry-run" >/dev/null
 assert_last_call "sentinel-transfer:start panen gdrive_panen - 2025-01-01 2025-01-31 dry-run"
+run_gw "transfer files 20250101T000000000000Z 2000" >/dev/null
+assert_last_call "sentinel-transfer:files 20250101T000000000000Z 2000"
 echo "PASS [transfer commands]"
 
 assert_fail_65_no_call "transfer start panen gdrive_panen - - - sync"
@@ -135,6 +137,10 @@ assert_fail_65_no_call "transfer stop now"
 assert_fail_65_no_call "transfer remote-save extra"
 assert_fail_65_no_call "transfer remote-delete ../etc"
 assert_fail_65_no_call "transfer remote-check gdrive extra"
+assert_fail_65_no_call "transfer files 20250101T000000000000Z"
+assert_fail_65_no_call "transfer files 20250101T000000000000Z -1"
+assert_fail_65_no_call "transfer files ../state 0"
+assert_fail_65_no_call "transfer files 20250101T000000000000Z 0 extra"
 echo "PASS [transfer invalid args rejected with 65]"
 
 
