@@ -1,8 +1,17 @@
 import type { ReactNode } from 'react';
 
-const INSTALL_COMMAND = `sudo apt install -y git rclone
+const MONITORING_CHECK_COMMAND = `id sentinel_ro && sudo test -s /home/sentinel_ro/.ssh/authorized_keys && echo OK`;
+
+const GATEWAY_COMMAND = `sudo apt install -y git rclone
 git clone --depth 1 https://github.com/syahrizal-as/laravel-rust /tmp/jagaserver-setup
-sudo bash /tmp/jagaserver-setup/ops/transfer/install-target.sh \\
+sudo bash /tmp/jagaserver-setup/ops/access/install-target.sh`;
+
+const OWNERSHIP_COMMAND = `# Ganti <user> dan <folder> sesuai kebutuhan. Kalau folder ini bukan punya app yang
+# sudah jalan (misal bukan /var/www), bikin akun khusus dulu:
+sudo useradd -r -M -s /usr/sbin/nologin jaga-transfer
+sudo chown -R <user>:<user> <folder>`;
+
+const INSTALL_COMMAND = `sudo bash /tmp/jagaserver-setup/ops/transfer/install-target.sh \\
     --allow-root /var/www/html --run-as www-data`;
 
 function Command({ children }: { children: string }) {
@@ -81,11 +90,36 @@ export function TransferGuide({ defaultOpen }: { defaultOpen: boolean }) {
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Persiapan sekali saja</h2>
                     <ol className="mt-3 list-decimal space-y-4 pl-4">
                         <Step title="Pasang di server ini">
-                            <p>
-                                Ganti <code>/var/www/html</code> dengan folder induk yang boleh diatur dari halaman, dan{' '}
-                                <code>www-data</code> dengan user pemilik filenya.
+                            <ol className="list-[lower-alpha] space-y-3 pl-4">
+                                <li>
+                                    Pastikan server ini sudah terdaftar di JagaServer sebagai server biasa dan
+                                    monitoringnya jalan. Transfer memakai akun <code>sentinel_ro</code> dan SSH key yang
+                                    sama dengan monitoring. Kalau perintah ini tidak mencetak <code>OK</code>, daftarkan
+                                    dulu server ini lewat menu Servers, baru lanjut.
+                                    <Command>{MONITORING_CHECK_COMMAND}</Command>
+                                </li>
+                                <li>
+                                    Pasang atau perbarui gateway dulu. Tanpa gateway, langkah d hanya mencetak WARNING
+                                    dan JagaServer tidak bisa memanggil fitur transfer sama sekali.
+                                    <Command>{GATEWAY_COMMAND}</Command>
+                                </li>
+                                <li>
+                                    Pastikan folder sumber dimiliki user yang sama dengan <code>--run-as</code>. Untuk
+                                    folder app yang sudah jalan, pakai user app-nya (misal <code>www-data</code>).
+                                    <Command>{OWNERSHIP_COMMAND}</Command>
+                                </li>
+                                <li>
+                                    Baru pasang helper transfer. Ganti <code>/var/www/html</code> dengan folder induk
+                                    yang boleh diatur dari halaman, dan <code>www-data</code> dengan user dari langkah
+                                    c.
+                                    <Command>{INSTALL_COMMAND}</Command>
+                                </li>
+                            </ol>
+                            <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                                Kalau langkah c dilewati, file tetap bisa tersalin ke Google Drive tapi TIDAK akan
+                                terhapus dari server. Start Move nanti selalu berakhir Gagal walau datanya sudah aman di
+                                Drive.
                             </p>
-                            <Command>{INSTALL_COMMAND}</Command>
                         </Step>
                         <Step title="Buat Client ID dan Client Secret Google">
                             <ol className="list-[lower-alpha] space-y-1 pl-4">
