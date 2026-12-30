@@ -109,6 +109,15 @@ case "$cmd" in
         fi
         exec sudo -n /usr/local/sbin/sentinel-transfer files "$run_id" "$offset"
         ;;
+    "transfer preview "*)
+        read -r _ _ source from to limit extra <<<"$cmd"
+        if [[ ! "${source:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${from:-}" =~ ^[0-9-]+$ || ! "${to:-}" =~ ^[0-9-]+$ \
+            || ! "${limit:--}" =~ ^(-|[1-9][0-9]{0,5})$ || -n "${extra:-}" ]]; then
+            echo '{"ok":false,"error":"Usage: transfer preview <source> <from|-> <to|-> [limit]"}'
+            exit 65
+        fi
+        exec sudo -n /usr/local/sbin/sentinel-transfer preview "$source" "$from" "$to" ${limit:+"$limit"}
+        ;;
     "transfer start "*)
         read -r _ _ source remote list from to mode limit extra <<<"$cmd"
         if [[ ! "${source:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${remote:-}" =~ ^[A-Za-z0-9_-]+$ || ! "${list:-}" =~ ^[A-Za-z0-9_-]+$ \

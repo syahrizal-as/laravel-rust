@@ -129,6 +129,10 @@ run_gw "transfer start panen gdrive_panen - - 2023-12-31 move 500" >/dev/null
 assert_last_call "sentinel-transfer:start panen gdrive_panen - - 2023-12-31 move 500"
 run_gw "transfer start panen gdrive_panen - - - move -" >/dev/null
 assert_last_call "sentinel-transfer:start panen gdrive_panen - - - move -"
+run_gw "transfer preview panen - 2023-12-31 500" >/dev/null
+assert_last_call "sentinel-transfer:preview panen - 2023-12-31 500"
+run_gw "transfer preview panen - -" >/dev/null
+assert_last_call "sentinel-transfer:preview panen - -"
 run_gw "transfer files 20250101T000000000000Z 2000" >/dev/null
 assert_last_call "sentinel-transfer:files 20250101T000000000000Z 2000"
 echo "PASS [transfer commands]"
@@ -141,6 +145,11 @@ assert_fail_65_no_call "transfer start panen gdrive_panen - - - move 0"
 assert_fail_65_no_call "transfer start panen gdrive_panen - - - move 1234567"
 assert_fail_65_no_call "transfer start panen gdrive_panen - - - move 5;id"
 assert_fail_65_no_call "transfer start panen gdrive_panen - - - move 5 extra"
+assert_fail_65_no_call "transfer preview panen -"
+assert_fail_65_no_call "transfer preview ../etc - -"
+assert_fail_65_no_call "transfer preview panen - - 0"
+assert_fail_65_no_call "transfer preview panen - - 5;id"
+assert_fail_65_no_call "transfer preview panen - - 5 extra"
 assert_fail_65_no_call "transfer stop now"
 assert_fail_65_no_call "transfer remote-save extra"
 assert_fail_65_no_call "transfer remote-delete ../etc"

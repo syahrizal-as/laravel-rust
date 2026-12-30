@@ -24,7 +24,7 @@ const FILE_STATUS: Record<string, { label: string; style: string }> = {
 
 const ORDER = ['sent', 'failed', 'pending', 'skipped'] as const;
 
-function formatBytes(size: number): string {
+export function formatBytes(size: number): string {
     if (size < 0) return '-';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     let value = size;
@@ -33,7 +33,7 @@ function formatBytes(size: number): string {
         value /= 1024;
         unit += 1;
     }
-    return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+    return `${unit === 0 ? value : Number(value.toFixed(1))} ${units[unit]}`;
 }
 
 function formatWib(raw: string | null): string {

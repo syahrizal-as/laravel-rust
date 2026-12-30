@@ -2,7 +2,8 @@ use app::actions::seed_rbac;
 use app::models::{ChangeRequest, Server, TransferFile, TransferRun, User};
 use app::transfers::{
     CHANGE_REQUEST_KIND, FileEventPage, HostTransfer, ListedFile, SourceAccess, TransferCatalog, TransferPlan,
-    apply_file_events, has_recent_dry_run, parse_helper_reply, record_listed_files, record_outcome,
+    TransferPreview, apply_file_events, has_recent_dry_run, parse_helper_reply, preview_command, record_listed_files,
+    record_outcome,
 };
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -562,4 +563,50 @@ async fn a_limit_must_be_a_positive_number(app: Application) {
             .await
             .assert_invalid(&["limit"]);
     }
+}
+
+#[test]
+fn a_preview_sends_the_filters_and_reads_an_empty_result() {
+    assert_eq!(
+        preview_command("panen", None, date("2023-12-31"), Some(5)).unwrap(),
+        "transfer preview panen - 2023-12-31 5"
+    );
+    assert_eq!(
+        preview_command("panen", None, None, None).unwrap(),
+        "transfer preview panen - - -"
+    );
+    assert!(preview_command("panen; id", None, None, None).is_err());
+
+    let empty: TransferPreview = parse_helper_reply(
+        r#"{"ok": true, "file_count": 0, "total_size_bytes": 0, "oldest_modtime": null, "newest_modtime": null}"#,
+    )
+    .unwrap();
+    assert_eq!((empty.file_count, empty.oldest_modtime), (0, None));
+}
+
+#[laravel::test]
+async fn a_preview_needs_permission_and_never_requests_approval(app: Application) {
+    seed_rbac().await.unwrap();
+    let server = create!(Server::factory() { label: "Ciputat", secret_reference: None })
+        .await
+        .unwrap();
+    let viewer = create!(User::factory() { email: "viewer@hermes.local" }).await.unwrap();
+    viewer.assign_role("viewer").await.unwrap();
+    let owner = create!(User::factory() { email: "owner@hermes.local" }).await.unwrap();
+    owner.assign_role("owner").await.unwrap();
+    let url = format!("/servers/{}/transfers/preview", server.id);
+    let body = json!({ "source_id": "panen", "date_from": null, "date_to": "2023-12-31", "limit": 5 });
+
+    app.post(&url).acting_as(&viewer).json(&body).await.assert_status(403);
+    app.post(&url)
+        .acting_as(&owner)
+        .json(json!({ "source_id": "panen", "limit": 0 }))
+        .await
+        .assert_invalid(&["limit"]);
+
+    // The server has no SSH key, so the host's failure must come back as an answer, not a 500.
+    let reply = app.post(&url).acting_as(&owner).json(&body).await;
+    reply.assert_ok().assert_json_missing_path("preview");
+    assert_eq!(ChangeRequest::query().count().await.unwrap(), 0);
+    assert_eq!(TransferRun::query().count().await.unwrap(), 0);
 }

@@ -224,6 +224,42 @@ for bad in 0 abc 1234567; do
 done
 echo "PASS [invalid limits rejected]"
 
+# What a preview reports, as "count bytes oldest-day newest-day".
+summary() {
+    transfer preview "$@" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["file_count"], v["total_size_bytes"], *((v[k] or "none")[:10] for k in ("oldest_modtime", "newest_modtime")))'
+}
+# The files rclone itself says a dry-run leaves alone.
+dry_run_skips() {
+    transfer start docs drive "$@" >/dev/null
+    wait_for ok
+    transfer status | field log | grep -c 'Skipped move as --dry-run is set' || true
+}
+
+use_aged_files preview
+state_before="$(ls -A "$JAGA_TRANSFER_STATE_DIR" && cat "$JAGA_TRANSFER_STATE_DIR/state.json")"
+all_files="$(remaining)"
+[[ "$(summary docs - -)" == "11 24 2023-01-01 2023-01-11" ]] || fail "preview of all files: $(summary docs - -)"
+[[ "$(summary docs - - -)" == "$(summary docs - -)" ]] || fail "'-' means no limit"
+[[ "$(summary docs - - 5)" == "5 10 2023-01-01 2023-01-05" ]] || fail "preview of the 5 oldest: $(summary docs - - 5)"
+[[ "$(summary docs 2023-01-04 2023-01-10 3)" == "3 6 2023-01-04 2023-01-06" ]] || fail "preview with dates and a limit"
+[[ "$(summary docs 2020-01-01 2020-01-31)" == "0 0 none none" ]] || fail "no match is an empty preview, not an error"
+[[ "$(remaining)" == "$all_files" && -z "$(ls -A "$DST")" ]] || fail "a preview must not touch files"
+[[ "$(ls -A "$JAGA_TRANSFER_STATE_DIR" && cat "$JAGA_TRANSFER_STATE_DIR/state.json")" == "$state_before" ]] \
+    || fail "a preview is not a run and must leave no state"
+echo "PASS [preview: count, size and age of the picked files, nothing touched]"
+
+[[ "$(dry_run_skips - - - dry-run)" == 11 && "$(dry_run_skips - - - dry-run 5)" == 5 \
+    && "$(dry_run_skips - 2023-01-04 2023-01-10 dry-run)" == "$(summary docs 2023-01-04 2023-01-10 | cut -d' ' -f1)" ]] \
+    || fail "a dry-run must skip exactly the files the preview counted"
+printf x > "$SRC/"$'line\nbreak.txt'
+[[ "$(summary docs - - | cut -d' ' -f1)" == "$(dry_run_skips - - - dry-run)" ]] \
+    || fail "a file no run can move must not be counted"
+expect_rc2 "Start date" preview docs 2025-02-01 2025-01-01
+expect_rc2 "Limit must be" preview docs - - 0
+expect_rc2 "not in allowlist" preview unknown - -
+expect_rc2 "no run_as" preview nouser - -
+echo "PASS [preview matches the dry-run, invalid requests rejected]"
+
 use_case event_paging
 rc=0
 transfer files "$(field run_id <<<"$reply")" -1 >/dev/null || rc=$?

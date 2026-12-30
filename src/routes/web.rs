@@ -5,8 +5,8 @@ use crate::http::handlers::{
     access, access_control, alert_acknowledgements, alert_bulk_resolutions, alert_resolutions, alerts, audit_logs,
     auth, dashboard, event_views, health, ops, reports, security_scanner, server_attacks, server_endpoints,
     server_event_checks, server_event_log, server_maintenance, server_probes, server_request_event_exports,
-    server_request_events, server_traffic, servers, transfer_remotes, transfer_run_files, transfer_sources, transfers,
-    welcome,
+    server_request_events, server_traffic, servers, transfer_previews, transfer_remotes, transfer_run_files,
+    transfer_sources, transfers, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -53,6 +53,7 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/ops/run", ops::run);
         route.get("/servers/{server}/transfers", transfers::index);
         route.post("/servers/{server}/transfers", transfers::store);
+        route.post("/servers/{server}/transfers/preview", transfer_previews::store);
         route.post("/servers/{server}/transfers/terminal", transfers::terminal);
         route.get("/servers/{server}/transfers/current", transfers::show);
         route.delete("/servers/{server}/transfers/current", transfers::destroy);

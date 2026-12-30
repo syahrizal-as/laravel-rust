@@ -75,6 +75,16 @@ pub struct RemoteQuota {
     pub free: Option<i64>,
 }
 
+/// What a run with the same filters would move, counted by the host without touching any file.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferPreview {
+    pub file_count: u64,
+    pub total_size_bytes: i64,
+    /// Kept as rclone prints them: the host's own offset decides which day a date filter puts a file in.
+    pub oldest_modtime: Option<String>,
+    pub newest_modtime: Option<String>,
+}
+
 /// Whether the source's `run_as` user may delete what a move copies: without write access to the
 /// folders holding the files, rclone copies everything and then fails on every delete.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,14 +285,13 @@ impl TransferPlan {
     }
 
     pub fn start_command(&self, mode: &str) -> String {
-        let date = |d: Option<Date>| d.map_or_else(|| "-".to_owned(), |d| d.to_string());
         let command = format!(
             "transfer start {} {} {} {} {} {mode}",
             self.source_id,
             self.remote_id,
             self.file_list_id.as_deref().unwrap_or("-"),
-            date(self.date_from),
-            date(self.date_to),
+            date_arg(self.date_from),
+            date_arg(self.date_to),
         );
         // Left off without a limit, so hosts with the previous helper still accept the command.
         match self.limit {
@@ -290,6 +299,25 @@ impl TransferPlan {
             None => command,
         }
     }
+}
+
+fn date_arg(date: Option<Date>) -> String {
+    date.map_or_else(|| "-".to_owned(), |date| date.to_string())
+}
+
+pub fn preview_command(
+    source_id: &str,
+    date_from: Option<Date>,
+    date_to: Option<Date>,
+    limit: Option<u32>,
+) -> Result<String, String> {
+    let id = validate_ops_identifier(source_id)?;
+    let limit = limit.map_or_else(|| "-".to_owned(), |limit| limit.to_string());
+    Ok(format!(
+        "transfer preview {id} {} {} {limit}",
+        date_arg(date_from),
+        date_arg(date_to)
+    ))
 }
 
 async fn call_helper<T: serde::de::DeserializeOwned>(server: &Server, command: &str) -> Result<T, String> {
@@ -353,6 +381,19 @@ pub async fn check_remote(server: &Server, remote_id: &str) -> Result<RemoteQuot
 pub async fn check_source_access(server: &Server, source_id: &str) -> Result<SourceAccess, String> {
     let id = validate_ops_identifier(source_id)?;
     call_helper(server, &format!("transfer check-permissions {id}"))
+        .await
+        .map_err(|err| sanitize_ops_output(&err))
+}
+
+pub async fn preview_transfer(
+    server: &Server,
+    source_id: &str,
+    date_from: Option<Date>,
+    date_to: Option<Date>,
+    limit: Option<u32>,
+) -> Result<TransferPreview, String> {
+    let command = preview_command(source_id, date_from, date_to, limit)?;
+    call_helper(server, &command)
         .await
         .map_err(|err| sanitize_ops_output(&err))
 }

@@ -47,6 +47,7 @@ CREDENTIAL_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
 USAGE = (
     "Usage: sentinel-transfer {list|status|stop"
     "|start <source> <remote> <file-list|-> <from|-> <to|-> <dry-run|move> [limit]|files <run-id> <offset>"
+    "|preview <source> <from|-> <to|-> [limit]"
     "|source-save|source-delete <id>|remote-save|remote-delete <id>|remote-check <id>|check-permissions <source>}"
 )
 
@@ -222,18 +223,8 @@ def source_user(source):
     return look_up_user(source["run_as"])
 
 
-def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, mode):
-    source = find_source(cfg, source_id)
-    remote = find_entry(cfg, "remotes", remote_id)
-
-    path = source["path"]
-    if source.get("remotes") and remote_id not in source["remotes"]:
-        raise Rejected(f"Remote {remote_id} is not allowed for source {source_id}")
-    if not REMOTE_RE.fullmatch(remote["target"]):
-        raise Rejected("Remote target must look like 'name:' or 'name:folder'")
-
-    rclone = find_rclone(cfg)
-    # The filters pick the files once, for the listing; the move is then held to that snapshot.
+def build_listing(cfg, source, file_list_id, date_from, date_to):
+    """The rclone lsjson call that picks a run's files; a preview uses it too, so both see the same ones."""
     filters = []
     if file_list_id != "-":
         # rclone refuses --files-from combined with any other filter.
@@ -251,9 +242,23 @@ def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, m
         filters += ["--max-age", date_from.isoformat()]
     if date_to:
         filters += ["--min-age", (date_to + datetime.timedelta(days=1)).isoformat()]
-    listing = [rclone, "lsjson", "-R", "--files-only", "--no-mimetype", path, *filters]
+    return [find_rclone(cfg), "lsjson", "-R", "--files-only", "--no-mimetype", source["path"], *filters]
 
-    argv = [rclone, "move", path, remote["target"]]
+
+def build_command(cfg, source_id, remote_id, file_list_id, date_from, date_to, mode):
+    source = find_source(cfg, source_id)
+    remote = find_entry(cfg, "remotes", remote_id)
+
+    path = source["path"]
+    if source.get("remotes") and remote_id not in source["remotes"]:
+        raise Rejected(f"Remote {remote_id} is not allowed for source {source_id}")
+    if not REMOTE_RE.fullmatch(remote["target"]):
+        raise Rejected("Remote target must look like 'name:' or 'name:folder'")
+
+    # The filters pick the files once, for the listing; the move is then held to that snapshot.
+    listing = build_listing(cfg, source, file_list_id, date_from, date_to)
+
+    argv = [find_rclone(cfg), "move", path, remote["target"]]
     if cfg.get("rclone_config") and not remote.get("managed"):
         argv += ["--config", cfg["rclone_config"]]
     argv += ["--use-json-log", "-v", "--stats=30s"]
@@ -543,14 +548,42 @@ def keep_oldest(files, limit):
     return movable[:limit] + [f for f in files if "skipped" in f]
 
 
+def parse_limit(raw):
+    if raw == "-":
+        return None
+    if not LIMIT_RE.fullmatch(raw):
+        raise Rejected("Limit must be a whole number from 1 to 999999, or '-' for no limit")
+    return int(raw)
+
+
+def pick_files(listing, user, limit):
+    files = list_files(listing, user)
+    # A batch takes the oldest files the filters picked, so the next run continues after it.
+    return files if limit is None else keep_oldest(files, limit)
+
+
+def preview(source_id, raw_from, raw_to, raw_limit="-"):
+    """How many files, and how much, a run with these filters would move. Only reads metadata."""
+    limit = parse_limit(raw_limit)
+    cfg = load_allowlist()
+    source = find_source(cfg, source_id)
+    listing = build_listing(cfg, source, "-", parse_date(raw_from), parse_date(raw_to))
+    files = [f for f in pick_files(listing, source_user(source), limit) if "skipped" not in f]
+    by_age = sorted(files, key=modtime_key)
+    reply({
+        "ok": True,
+        "file_count": len(files),
+        "total_size_bytes": sum(f["size"] for f in files),
+        "oldest_modtime": by_age[0]["modtime"] if by_age else None,
+        "newest_modtime": by_age[-1]["modtime"] if by_age else None,
+    })
+
+
 def start(args):
     if len(args) not in (6, 7) or args[5] not in ("dry-run", "move"):
         raise Rejected(USAGE)
     source_id, remote_id, file_list_id, raw_from, raw_to, mode = args[:6]
-    raw_limit = args[6] if len(args) == 7 else "-"
-    if raw_limit != "-" and not LIMIT_RE.fullmatch(raw_limit):
-        raise Rejected("Limit must be a whole number from 1 to 999999, or '-' for no limit")
-    limit = None if raw_limit == "-" else int(raw_limit)
+    limit = parse_limit(args[6] if len(args) == 7 else "-")
     for value in (source_id, remote_id, file_list_id):
         if not ID_RE.fullmatch(value):
             raise Rejected("Ids may only contain letters, digits, '-' and '_'")
@@ -573,10 +606,7 @@ def start(args):
     folder = private_folder(user)
     try:
         # The move gets exactly the files listed here, so a file arriving mid-run is left for the next one.
-        files = list_files(listing, user)
-        if limit is not None:
-            # A batch takes the oldest files the filters picked, so the next run continues after it.
-            files = keep_oldest(files, limit)
+        files = pick_files(listing, user, limit)
         snapshot = "".join(f["path"] + "\n" for f in files if "skipped" not in f)
         argv += ["--files-from-raw", write_private_file(folder, "files.txt", snapshot, user)]
         if remote.get("managed"):
@@ -812,6 +842,8 @@ def main():
         start(args)
     elif action == "files" and len(args) == 2 and ID_RE.fullmatch(args[0]):
         list_events(*args)
+    elif action == "preview" and len(args) in (3, 4) and ID_RE.fullmatch(args[0]):
+        preview(*args)
     elif action in plain and not args:
         plain[action]()
     elif action in by_id and len(args) == 1 and ID_RE.fullmatch(args[0]):
