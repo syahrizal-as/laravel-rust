@@ -94,8 +94,10 @@ export function TransferGuide({ defaultOpen }: { defaultOpen: boolean }) {
                                 <li>
                                     Pastikan server ini sudah terdaftar di JagaServer sebagai server biasa dan
                                     monitoringnya jalan. Transfer memakai akun <code>sentinel_ro</code> dan SSH key yang
-                                    sama dengan monitoring. Kalau perintah ini tidak mencetak <code>OK</code>, daftarkan
-                                    dulu server ini lewat menu Servers, baru lanjut.
+                                    sama dengan monitoring. Kalau perintah ini tidak mencetak <code>OK</code>, server
+                                    ini belum pernah disiapkan: buat dulu akun <code>sentinel_ro</code> beserta
+                                    collector-nya, lalu tambahkan servernya di menu Servers sampai CPU, Memory, dan Disk
+                                    tampil (bukan N/A). Baru lanjut ke langkah b.
                                     <Command>{MONITORING_CHECK_COMMAND}</Command>
                                 </li>
                                 <li>
@@ -164,7 +166,9 @@ export function TransferGuide({ defaultOpen }: { defaultOpen: boolean }) {
                         <Step title="Isi pengaturan di halaman ini">
                             <p>
                                 Owner menambahkan folder sumber dan akun Google Drive, lalu menekan Validasi sampai
-                                muncul tulisan Terhubung.
+                                muncul tulisan Terhubung. Kalau setelah memilih folder muncul peringatan merah soal izin
+                                folder, jalankan perintah <code>chown</code> yang ditampilkan di server, lalu tekan Cek
+                                ulang izin folder.
                             </p>
                         </Step>
                     </ol>
