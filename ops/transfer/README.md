@@ -18,6 +18,21 @@ Helper untuk menjalankan `rclone move` dari server yang dipantau ke Google Drive
 
 Karena file yang sudah pindah terhapus dari sumber, run berikutnya dengan limit yang sama mengambil batch tertua berikutnya. Start Move butuh Dry-Run sukses dengan limit yang sama. Limit butuh helper dan `sentinel-gateway` versi baru. Tanpa limit, helper lama tetap menerima perintahnya.
 
+## Cek Ukuran (Preview)
+`transfer preview <source> <from|-> <to|-> [limit]` menghitung file yang akan kena filter, tanpa memindah atau menyalin apa pun:
+
+```json
+{"ok": true, "file_count": 5, "total_size_bytes": 1048576, "oldest_modtime": "2024-09-23T10:00:00+07:00", "newest_modtime": "2024-11-14T08:30:00+07:00"}
+```
+
+- Daftar filenya dibuat dengan kode yang sama dengan `start` (`rclone lsjson`, filter tanggal, dan limit file tertua), sebagai user `run_as`, jadi angkanya sama dengan Dry-Run selama isi folder tidak berubah.
+- Kalau tidak ada file yang cocok, `file_count` dan `total_size_bytes` bernilai 0 dan kedua modtime `null`.
+- File yang tidak bisa dipindah (nama berisi karakter kontrol) tidak dihitung.
+- Daftar File (`--files-from`) belum didukung.
+- Preview bukan run: tidak masuk Riwayat, tidak butuh approval, dan bisa jalan saat transfer lain berlangsung.
+
+Perintah ini butuh helper dan `sentinel-gateway` versi baru (jalankan ulang `install-target.sh`).
+
 ## Izin Hapus di Folder Sumber
 `rclone move` menghapus setiap file sumber setelah tersalin. Untuk itu user `run_as` (misalnya `www-data`) butuh izin **tulis di folder yang berisi file itu**, bukan cuma izin baca file-nya. Folder milik `root:root` dengan mode 755 membuat semua file tersalin ke Drive, tetapi run tetap `failed` karena setiap penghapusan ditolak.
 
