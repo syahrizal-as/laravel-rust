@@ -168,14 +168,15 @@ export function TransferGuide({ defaultOpen }: { defaultOpen: boolean }) {
                                 Owner menambahkan folder sumber dan akun Google Drive, lalu menekan Validasi sampai
                                 muncul tulisan Terhubung. Kalau setelah memilih folder muncul peringatan merah soal izin
                                 folder, jalankan perintah <code>chown</code> yang ditampilkan di server, lalu tekan Cek
-                                ulang izin folder.
+                                ulang izin folder. Untuk akun Google kedua dan seterusnya, ulangi langkah 2 dan 3 dengan
+                                akun itu, lalu tekan Tambah Akun dan beri nama remote yang berbeda.
                             </p>
                         </Step>
                     </ol>
 
                     <h2 className="mt-6 text-sm font-semibold text-slate-900 dark:text-white">Setiap kali memindah</h2>
                     <ol className="mt-3 list-decimal space-y-2 pl-4">
-                        <li>Pilih folder, tujuan, dan rentang tanggal. Mulai dari rentang kecil dulu.</li>
+                        <li>Pilih folder, akun tujuan, dan rentang tanggal. Mulai dari rentang kecil dulu.</li>
                         <li>Jalankan Dry-Run dan baca daftar filenya di Live Log. Belum ada yang dipindah.</li>
                         <li>Tekan Start Move, lalu setujui lewat Telegram atau Access Control.</li>
                         <li>Pantau Live Log sampai statusnya Sukses, lalu cek filenya di Google Drive.</li>

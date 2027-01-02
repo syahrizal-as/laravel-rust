@@ -69,6 +69,7 @@ pub fn routes(route: &mut Router) {
         );
         route.post("/servers/{server}/transfers/remotes", transfer_remotes::store);
         route.get("/servers/{server}/transfers/remotes/{remote}", transfer_remotes::show);
+        route.patch("/servers/{server}/transfers/remotes/{remote}", transfer_remotes::update);
         route.delete(
             "/servers/{server}/transfers/remotes/{remote}",
             transfer_remotes::destroy,

@@ -14,6 +14,9 @@ pub const CHANGE_REQUEST_KIND: &str = "transfer.move";
 const DRY_RUN_VALID_HOURS: i64 = 24;
 const FILE_INSERT_BATCH: usize = 1000;
 const SOURCE_ACCESS_CACHE: SignedDuration = SignedDuration::from_secs(30);
+const REMOTE_VALID_CACHE: SignedDuration = SignedDuration::from_hours(30 * 24);
+/// Shorter, so an account that only had a bad moment becomes selectable again by itself.
+const REMOTE_INVALID_CACHE: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferSource {
@@ -55,6 +58,28 @@ pub struct TransferCatalog {
     pub source_roots: Vec<String>,
 }
 
+impl TransferCatalog {
+    /// The helper overwrites an account saved under an existing name, so a new one is refused here.
+    /// Case is ignored because `Arsip` next to `arsip` is too easy to mix up as a destination.
+    pub fn ensure_remote_name_is_free(&self, name: &str) -> Result<(), String> {
+        match self.remotes.iter().find(|r| r.id.eq_ignore_ascii_case(name)) {
+            Some(taken) => Err(format!(
+                "Nama remote `{}` sudah dipakai di server ini. Pakai nama lain, atau tekan Ubah pada akun itu.",
+                taken.id
+            )),
+            None => Ok(()),
+        }
+    }
+
+    pub fn ensure_remote_is_editable(&self, remote_id: &str) -> Result<(), String> {
+        match self.remotes.iter().find(|r| r.id == remote_id) {
+            Some(remote) if remote.managed => Ok(()),
+            Some(_) => Err("Akun ini berasal dari allowlist server, jadi hanya bisa diubah di server.".to_owned()),
+            None => Err("Akun ini sudah tidak ada di server. Muat ulang halaman.".to_owned()),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct RemoteSettings<'a> {
     pub name: &'a str,
@@ -73,6 +98,32 @@ pub struct SavedEntry {
 pub struct RemoteQuota {
     pub total: Option<i64>,
     pub free: Option<i64>,
+}
+
+/// The last answer Google gave for an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCheck {
+    pub ok: bool,
+    pub free: Option<i64>,
+    pub error: Option<String>,
+    pub checked_at: Timestamp,
+}
+
+impl RemoteCheck {
+    /// `None` when the host never got to ask Google, which says nothing about the account.
+    pub fn from_reply(reply: &Result<RemoteQuota, String>) -> Option<Self> {
+        let (free, error) = match reply {
+            Ok(quota) => (quota.free, None),
+            Err(err) if err.starts_with("rclone: ") => (None, Some(err.clone())),
+            Err(_) => return None,
+        };
+        Some(Self {
+            ok: error.is_none(),
+            free,
+            error,
+            checked_at: laravel::now().into(),
+        })
+    }
 }
 
 /// What a run with the same filters would move, counted by the host without touching any file.
@@ -344,7 +395,10 @@ pub fn parse_helper_reply<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T
 }
 
 pub async fn list_catalog(server: &Server) -> Result<TransferCatalog, String> {
-    call_helper(server, "transfer list").await
+    let mut catalog: TransferCatalog = call_helper(server, "transfer list").await?;
+    // The helper moves an edited account to the end; a fixed order keeps the choices in place.
+    catalog.remotes.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(catalog)
 }
 
 async fn send_to_helper(server: &Server, command: &str, body: &impl Serialize) -> Result<SavedEntry, String> {
@@ -376,6 +430,47 @@ pub async fn check_remote(server: &Server, remote_id: &str) -> Result<RemoteQuot
     call_helper(server, &format!("transfer remote-check {id}"))
         .await
         .map_err(|err| sanitize_ops_output(&err))
+}
+
+fn remote_check_key(server: &Server, remote_id: &str) -> String {
+    format!("transfer_remote_check:{}:{remote_id}", server.id)
+}
+
+/// Checks the account and remembers a definite answer for everyone who picks a destination.
+pub async fn check_and_remember_remote(
+    server: &Server,
+    remote_id: &str,
+) -> laravel::Result<Result<RemoteCheck, String>> {
+    let reply = check_remote(server, remote_id).await;
+    let Some(check) = RemoteCheck::from_reply(&reply) else {
+        return Ok(Err(reply.err().unwrap_or_default()));
+    };
+    let lifetime = if check.ok {
+        REMOTE_VALID_CACHE
+    } else {
+        REMOTE_INVALID_CACHE
+    };
+    cache::put(&remote_check_key(server, remote_id), &check, lifetime).await?;
+    Ok(Ok(check))
+}
+
+/// For changed or removed credentials, which the earlier answer no longer describes.
+pub async fn forget_remote_check(server: &Server, remote_id: &str) -> laravel::Result<()> {
+    cache::forget(&remote_check_key(server, remote_id)).await?;
+    Ok(())
+}
+
+pub async fn remembered_remote_checks(
+    server: &Server,
+    remotes: &[TransferRemote],
+) -> laravel::Result<HashMap<String, RemoteCheck>> {
+    let mut checks = HashMap::new();
+    for remote in remotes {
+        if let Some(check) = cache::get(&remote_check_key(server, &remote.id)).await? {
+            checks.insert(remote.id.clone(), check);
+        }
+    }
+    Ok(checks)
 }
 
 pub async fn check_source_access(server: &Server, source_id: &str) -> Result<SourceAccess, String> {

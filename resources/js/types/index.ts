@@ -60,6 +60,16 @@ export interface TransferCatalog {
     source_roots: string[];
 }
 
+/** What Google last answered for an account; missing when it was never validated. */
+export interface TransferRemoteCheck {
+    ok: boolean;
+    free: number | null;
+    error: string | null;
+    checked_at: string;
+}
+
+export type TransferRemoteChecks = Record<string, TransferRemoteCheck | null | undefined>;
+
 export interface EndpointItem {
     id: number;
     server_id: number;
