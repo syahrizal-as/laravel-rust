@@ -89,7 +89,7 @@ pub struct CreateUserInput {
     pub password: String,
     #[validate(required, max_length(64))]
     pub role: String,
-    #[validate(required, one_of("active", "disabled"))]
+    #[validate(required, one_of(["active", "disabled"]))]
     pub status: String,
     #[serde(default)]
     pub server_ids: Vec<i64>,
@@ -105,7 +105,7 @@ pub struct UpdateUserInput {
     pub password: Option<String>,
     #[validate(required, max_length(64))]
     pub role: String,
-    #[validate(required, one_of("active", "disabled"))]
+    #[validate(required, one_of(["active", "disabled"]))]
     pub status: String,
     #[serde(default)]
     pub server_ids: Vec<i64>,

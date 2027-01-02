@@ -11,7 +11,7 @@ pub struct EventCheckInput {
     ip: String,
     #[validate(required, max_length(255))]
     path: String,
-    #[validate(required, one_of("logged", "checked"))]
+    #[validate(required, one_of(["logged", "checked"]))]
     verdict: String,
 }
 

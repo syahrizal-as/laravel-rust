@@ -81,14 +81,14 @@ pub struct NewServerInput {
     pub hostname: String,
     #[validate(required, max_length(64))]
     pub provider: String,
-    #[validate(required, one_of("production", "staging", "development"))]
+    #[validate(required, one_of(["production", "staging", "development"]))]
     pub environment: String,
-    #[validate(required, one_of("active", "maintenance", "retired", "unknown"))]
+    #[validate(required, one_of(["active", "maintenance", "retired", "unknown"]))]
     pub lifecycle_status: String,
     #[validate(required, max_length(64))]
     pub timezone: String,
     pub owner_team: Option<String>,
-    #[validate(required, one_of("ssh", "http_only", "s3"))]
+    #[validate(required, one_of(["ssh", "http_only", "s3"]))]
     pub collector_type: String,
     pub secret_reference: Option<String>,
     pub s3_config: Option<serde_json::Value>,
@@ -111,14 +111,14 @@ pub struct UpdateServerInput {
     pub hostname: String,
     #[validate(required, max_length(64))]
     pub provider: String,
-    #[validate(required, one_of("production", "staging", "development"))]
+    #[validate(required, one_of(["production", "staging", "development"]))]
     pub environment: String,
-    #[validate(required, one_of("active", "maintenance", "retired", "unknown"))]
+    #[validate(required, one_of(["active", "maintenance", "retired", "unknown"]))]
     pub lifecycle_status: String,
     #[validate(required, max_length(64))]
     pub timezone: String,
     pub owner_team: Option<String>,
-    #[validate(required, one_of("ssh", "http_only", "s3"))]
+    #[validate(required, one_of(["ssh", "http_only", "s3"]))]
     pub collector_type: String,
     pub secret_reference: Option<String>,
     pub s3_config: Option<serde_json::Value>,

@@ -30,7 +30,7 @@ pub struct StoreTransferInput {
     pub date_to: Option<Date>,
     #[validate(min_value(1), max_value(999_999), label = "limit")]
     pub limit: Option<u32>,
-    #[validate(required, one_of("dry-run", "move"))]
+    #[validate(required, one_of(["dry-run", "move"]))]
     pub mode: String,
     #[serde(default)]
     pub confirm: bool,

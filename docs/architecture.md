@@ -1,6 +1,6 @@
 # Cara Kerja Aplikasi JagaServer (Laravel for Rust)
 
-Dokumen ini menjelaskan arsitektur, alur eksekusi, dan pola pengembangan **JagaServer** menggunakan framework **Laravel for Rust (`laravel-rust` v0.1)** + **PostgreSQL** + **Inertia v3 React/TypeScript**.
+Dokumen ini menjelaskan arsitektur, alur eksekusi, dan pola pengembangan **JagaServer** menggunakan framework **Laravel for Rust (`laravel-rust` v0.7)** + **PostgreSQL** + **Inertia v3 React/TypeScript**.
 
 ---
 

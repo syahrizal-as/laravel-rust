@@ -9,7 +9,7 @@ use crate::models::{AuditLog, Endpoint, Server, ServerPolicy, User};
 #[laravel::input]
 #[validate(anyone)]
 pub struct NewEndpointInput {
-    #[validate(required, one_of("http", "https", "tls", "tcp"))]
+    #[validate(required, one_of(["http", "https", "tls", "tcp"]))]
     pub endpoint_type: String,
     #[validate(required, max_length(255))]
     pub host: String,

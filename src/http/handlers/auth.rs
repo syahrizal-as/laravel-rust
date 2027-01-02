@@ -3,7 +3,7 @@ use laravel::hash::Password;
 use laravel::inertia::{self, Inertia, Page, props};
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::rate_limit::{self, Limit};
+use laravel::rate_limit::Limit;
 use laravel::validation::{ValidRequest, invalid};
 
 use crate::http::handlers::dashboard;
@@ -27,19 +27,13 @@ pub async fn show_login() -> Page {
 }
 
 pub async fn login(auth: Auth<User>, form: ValidRequest<LoginInput>) -> laravel::Result<Redirect> {
-    let limit = Limit::per_minute(5);
     let ip = form.request().ip().to_string();
-    let key = format!("login:{}|{}", form.email.to_lowercase(), ip);
 
-    rate_limit::check(&key, limit).await??;
-
-    let mut user = match auth.attempt(&form.email, &form.password).remember(form.remember).await {
-        Ok(user) => user,
-        Err(err) => {
-            rate_limit::hit(&key, limit).await?;
-            return Err(err);
-        }
-    };
+    let mut user = auth
+        .attempt(&form.email, &form.password)
+        .remember(form.remember)
+        .throttle(Limit::per_minute(5))
+        .await?;
 
     if !user.is_active() || user.has_role("service").await? {
         auth.logout().await?;
