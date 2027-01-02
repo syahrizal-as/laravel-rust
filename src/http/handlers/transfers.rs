@@ -14,7 +14,7 @@ use crate::notifications;
 use crate::ops::run_readonly_shell;
 use crate::transfers::{
     CHANGE_REQUEST_KIND, HostTransfer, TransferCatalog, TransferPlan, fresh_source_access, has_recent_dry_run,
-    list_catalog, start_transfer, stop_transfer, sync_transfers,
+    list_catalog, remembered_remote_checks, start_transfer, stop_transfer, sync_transfers,
 };
 
 #[laravel::input]
@@ -297,6 +297,8 @@ pub async fn index(
         Err(err) => (TransferCatalog::default(), Some(err)),
     };
 
+    let remote_checks = remembered_remote_checks(&server, &catalog.remotes).await?;
+
     let runs = TransferRun::query()
         .filter(TransferRun::server_id.eq(server.id))
         .order_by(TransferRun::started_at.desc())
@@ -323,6 +325,7 @@ pub async fn index(
         props! {
             server,
             catalog,
+            remoteChecks => remote_checks,
             hostError => host_error,
             runs,
             fileCounts => file_counts,

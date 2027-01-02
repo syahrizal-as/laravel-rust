@@ -1,9 +1,9 @@
 use app::actions::seed_rbac;
 use app::models::{ChangeRequest, Server, TransferFile, TransferRun, User};
 use app::transfers::{
-    CHANGE_REQUEST_KIND, FileEventPage, HostTransfer, ListedFile, SourceAccess, TransferCatalog, TransferPlan,
-    TransferPreview, apply_file_events, has_recent_dry_run, parse_helper_reply, preview_command, record_listed_files,
-    record_outcome,
+    CHANGE_REQUEST_KIND, FileEventPage, HostTransfer, ListedFile, RemoteCheck, SourceAccess, TransferCatalog,
+    TransferPlan, TransferPreview, apply_file_events, has_recent_dry_run, parse_helper_reply, preview_command,
+    record_listed_files, record_outcome,
 };
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -609,4 +609,22 @@ async fn a_preview_needs_permission_and_never_requests_approval(app: Application
     reply.assert_ok().assert_json_missing_path("preview");
     assert_eq!(ChangeRequest::query().count().await.unwrap(), 0);
     assert_eq!(TransferRun::query().count().await.unwrap(), 0);
+}
+
+#[laravel::test]
+async fn only_an_answer_from_google_marks_an_account_valid_or_not(_app: Application) {
+    let check = |raw: &str| RemoteCheck::from_reply(&parse_helper_reply(raw));
+
+    let valid = check(r#"{"ok": true, "id": "gdrive", "total": null, "free": null}"#).unwrap();
+    assert_eq!((valid.ok, valid.error), (true, None));
+    let refused = check(r#"{"ok": false, "error": "rclone: invalid_grant"}"#).unwrap();
+    assert_eq!(
+        (refused.ok, refused.error.as_deref()),
+        (false, Some("rclone: invalid_grant"))
+    );
+    assert_eq!(
+        check(r#"{"ok": false, "error": "rclone did not answer within 45s"}"#),
+        None
+    );
+    assert_eq!(RemoteCheck::from_reply(&Err("SSH timeout".to_owned())), None);
 }

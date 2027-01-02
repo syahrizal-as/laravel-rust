@@ -10,7 +10,7 @@ import {
 } from '../../components/TransferRunFiles';
 import { TransferSettings } from '../../components/TransferSettings';
 import AppLayout from '../../layouts/AppLayout';
-import type { ServerItem, TransferCatalog } from '../../types';
+import type { ServerItem, TransferCatalog, TransferRemoteCheck, TransferRemoteChecks } from '../../types';
 
 interface HostTransfer {
     status: string;
@@ -45,6 +45,7 @@ interface TransferRunItem extends TransferPlan {
 interface TransfersProps {
     server: ServerItem;
     catalog: TransferCatalog;
+    remoteChecks: TransferRemoteChecks;
     hostError: string | null;
     runs: TransferRunItem[];
     fileCounts: Record<string, TransferFileCounts>;
@@ -207,9 +208,19 @@ function RunRow({ run, baseUrl, counts }: { run: TransferRunItem; baseUrl: strin
     );
 }
 
+function describeRemote(
+    remote: TransferCatalog['remotes'][number],
+    check: TransferRemoteCheck | null | undefined,
+): string {
+    const folder = remote.target.slice(remote.target.indexOf(':') + 1) || 'folder utama';
+    const state = check ? (check.ok ? '' : ' (validasi gagal)') : ' (belum divalidasi)';
+    return `${remote.id} → ${folder}${state}`;
+}
+
 export default function ServerTransfers({
     server,
     catalog,
+    remoteChecks,
     hostError,
     runs,
     fileCounts,
@@ -311,7 +322,15 @@ export default function ServerTransfers({
 
     const source = catalog.sources.find((s) => s.id === sourceId) ?? catalog.sources[0];
     const remotes = catalog.remotes.filter((r) => !source?.remotes.length || source.remotes.includes(r.id));
-    const remote = remotes.find((r) => r.id === remoteId) ?? remotes[0];
+    // Checks made on this page are newer than the ones it was loaded with.
+    const [newChecks, setNewChecks] = useState<TransferRemoteChecks>({});
+    const checks = { ...remoteChecks, ...newChecks };
+    const recordCheck = (id: string, check: TransferRemoteCheck | null) =>
+        setNewChecks((all) => ({ ...all, [id]: check }));
+    const usableRemotes = remotes.filter((r) => checks[r.id]?.ok !== false);
+    // With several accounts the destination is always chosen by hand: a move must not land in
+    // whichever account happens to come first.
+    const remote = usableRemotes.find((r) => r.id === (remoteId || (remotes.length === 1 && remotes[0].id)));
     const fileList = catalog.file_lists.find((l) => l.id === fileListId);
 
     const [accessBySource, setAccessBySource] = useState<Record<string, SourceAccessCheck>>({});
@@ -677,20 +696,34 @@ export default function ServerTransfers({
                         </label>
 
                         <label className={LABEL}>
-                            Remote Tujuan
+                            Akun Google Drive Tujuan
                             <select
                                 className={FIELD}
                                 value={remote?.id ?? ''}
                                 disabled={!remotes.length}
                                 onChange={(e) => setRemoteId(e.target.value)}
                             >
-                                {!remotes.length && <option value="">Belum ada remote</option>}
+                                {!remote && (
+                                    <option value="">
+                                        {!remotes.length
+                                            ? 'Belum ada akun'
+                                            : usableRemotes.length
+                                              ? 'Pilih akun tujuan'
+                                              : 'Tidak ada akun yang valid'}
+                                    </option>
+                                )}
                                 {remotes.map((r) => (
-                                    <option key={r.id} value={r.id}>
-                                        {r.target}
+                                    <option key={r.id} value={r.id} disabled={checks[r.id]?.ok === false}>
+                                        {describeRemote(r, checks[r.id])}
                                     </option>
                                 ))}
                             </select>
+                            {remotes.length > usableRemotes.length && (
+                                <span className="mt-1 block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                    Akun yang gagal validasi tidak bisa dipilih. Owner bisa menekan Validasi lagi di
+                                    bagian Akun Google Drive.
+                                </span>
+                            )}
                         </label>
 
                         <label className={LABEL}>
@@ -845,9 +878,11 @@ export default function ServerTransfers({
                     </section>
                 </div>
 
-                {isOwner && !hostError && <TransferSettings baseUrl={baseUrl} catalog={catalog} />}
+                {isOwner && !hostError && (
+                    <TransferSettings baseUrl={baseUrl} catalog={catalog} checks={checks} onCheck={recordCheck} />
+                )}
 
-                <TransferGuide defaultOpen={!ready} />
+                <TransferGuide defaultOpen={!source || !remotes.length || Boolean(hostError)} />
 
                 <section className={CARD}>
                     <h2 className="border-b border-slate-200 px-5 py-3.5 text-sm font-semibold text-slate-900 dark:border-slate-800 dark:text-white">

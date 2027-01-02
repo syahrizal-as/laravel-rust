@@ -80,6 +80,12 @@ Perintah `transfer files` butuh `sentinel-gateway` versi baru. Jalankan ulang `i
 - `file_lists` (opsional): file teks untuk `--files-from`. Isinya path relatif terhadap folder sumber, satu per baris.
 - `rclone_config` (opsional): lokasi `rclone.conf` jika bukan di home `run_as`.
 
+### Lebih dari satu akun Google Drive
+Satu server boleh punya beberapa akun, masing-masing dengan nama remote sendiri. Helper sudah menyimpannya sebagai daftar, jadi fitur ini tidak butuh helper atau gateway versi baru.
+- Nama remote unik per server (huruf besar/kecil dianggap sama) dan tidak bisa diganti. **Tambah Akun** menolak nama yang sudah ada, dan **Ubah** hanya mengganti folder atau kredensial akun itu.
+- Kalau ada lebih dari satu akun, tujuan harus dipilih sendiri saat membuat transfer. Dengan satu akun, akun itu langsung terpilih seperti sebelumnya.
+- Hasil **Validasi** terakhir disimpan di cache JagaServer tanpa kredensial: 30 hari kalau berhasil, 24 jam kalau ditolak Google. Akun yang gagal tidak bisa dipilih di halaman. Akun yang belum pernah divalidasi tetap bisa dipilih.
+
 ### Penyimpanan kredensial
 Client Secret dan token dari halaman web dikirim lewat stdin SSH dan disimpan di `/var/lib/jagaserver/transfer/managed.json` (`0600`, root). Keduanya tidak disimpan di database JagaServer. Selama rclone berjalan, salinannya ada di folder `0700` milik `run_as` di `/run`, lalu dihapus. Artinya proses lain milik user itu bisa membacanya selama transfer berjalan.
 
