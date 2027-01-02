@@ -69,6 +69,36 @@ async fn owner_can_login_see_all_dynamic_menus_and_logout(app: Application) {
 }
 
 #[laravel::test]
+async fn login_is_throttled_after_five_wrong_passwords(app: Application) {
+    let user = create!(User::factory() {
+        email: "owner@hermes.local",
+        password: "secret-password",
+    })
+    .await
+    .unwrap();
+    let login = |email: &str, password: &str| {
+        app.post("/login")
+            .json(json!({ "email": email, "password": password, "remember": false }))
+    };
+
+    for _ in 0..5 {
+        login(&user.email, "wrong-password")
+            .await
+            .assert_status(422)
+            .assert_guest();
+    }
+
+    login(&user.email, "secret-password")
+        .await
+        .assert_status(429)
+        .assert_guest();
+
+    login("someone-else@hermes.local", "wrong-password")
+        .await
+        .assert_status(422);
+}
+
+#[laravel::test]
 async fn viewer_receives_filtered_dynamic_menus_and_is_denied_write_access(app: Application) {
     seed_rbac().await.unwrap();
 

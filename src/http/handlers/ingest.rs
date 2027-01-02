@@ -173,11 +173,6 @@ async fn server_owns_domain(server: &Server, domain: &str) -> laravel::Result<bo
     Ok(seen_in_logs)
 }
 
-fn is_unique_violation(err: &dyn std::fmt::Display) -> bool {
-    let msg = err.to_string().to_lowercase();
-    msg.contains("23505") || msg.contains("duplicate key") || msg.contains("unique constraint")
-}
-
 pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusCode, Json<Value>)> {
     if let Some(cl) = headers
         .get("content-length")
@@ -398,7 +393,7 @@ pub async fn store(headers: HeaderMap, body: String) -> laravel::Result<(StatusC
     .await
     {
         Ok(event) => event,
-        Err(err) if is_unique_violation(&err) => {
+        Err(err) if db::is_unique_violation(&err) => {
             return Ok((StatusCode::OK, Json(json!({ "ok": true, "deduplicated": true }))));
         }
         Err(err) => return Err(err),

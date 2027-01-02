@@ -1,6 +1,6 @@
 # JagaServer (`mon-app`)
 
-**JagaServer** adalah platform internal *read-only* (*observability-only*) untuk memonitor kesehatan, ketersediaan, dan posture keamanan server milik perusahaan. Aplikasi ini dibangun sebagai pilot menggunakan **Laravel for Rust (`laravel-rust` v0.1)**, **PostgreSQL**, dan **Inertia v3 + React 19 + TypeScript + Tailwind CSS v4**.
+**JagaServer** adalah platform internal *read-only* (*observability-only*) untuk memonitor kesehatan, ketersediaan, dan posture keamanan server milik perusahaan. Aplikasi ini dibangun sebagai pilot menggunakan **Laravel for Rust (`laravel-rust` v0.7)**, **PostgreSQL**, dan **Inertia v3 + React 19 + TypeScript + Tailwind CSS v4**.
 
 > Dokumentasi arsitektur lengkap tersedia di [docs/architecture.md](docs/architecture.md), panduan deploy VPS di [docs/deploy-vps.md](docs/deploy-vps.md), dan spesifikasi produk di [hermes-sentinel-prd.md](hermes-sentinel-prd.md).
 
